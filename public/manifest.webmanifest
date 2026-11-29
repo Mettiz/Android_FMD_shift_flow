@@ -1,7 +1,7 @@
 {
   "id": "/",
   "name": "ShiftFlow - مدیریت شیفت و فرآیند تولید FMD",
-  "short_name": "ShiftFlow",
+  "short_name": "FMD Shift Flow",
   "description": "اپلیکیشن مدیریت هوشمند برنامه شیفت تولید، تقویم فرآیندهای بیوپروسس و تحلیل عدالت کاری (با پشتیبانی کامل آفلاین)",
   "theme_color": "#065f46",
   "background_color": "#f8fafc",

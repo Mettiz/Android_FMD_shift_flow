@@ -160,7 +160,10 @@ jobs:
           ls -la dist/ || true
           exit 0
 
-      - name: 🔨 کامپایل مستقیم و امضای دیجیتال فایل نصبی مستقل اندروید (ShiftFlow-FMD)
+      - name: 🔨 کامپایل مستقیم و امضای دیجیتال فایل نصبی مستقل اندروید (FMD Shift Flow)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           set -e
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -182,7 +185,7 @@ jobs:
           elif [ -f "index.html" ]; then
             cp index.html "$WORK/assets/public/"
           else
-            printf "<!DOCTYPE html><html lang=\"fa\" dir=\"rtl\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>ShiftFlow FMD v${VERSION_NAME}</title></head><body><h2>ShiftFlow FMD v${VERSION_NAME}</h2></body></html>\n" > "$WORK/assets/public/index.html"
+            printf "<!DOCTYPE html><html lang=\"fa\" dir=\"rtl\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>FMD Shift Flow</title></head><body><h2>FMD Shift Flow</h2></body></html>\n" > "$WORK/assets/public/index.html"
           fi
           [ -f "public/sw.js" ] && cp -f public/sw.js "$WORK/assets/public/sw.js" || true
           [ -f "public/sw-notif-handler.js" ] && cp -f public/sw-notif-handler.js "$WORK/assets/public/sw-notif-handler.js" || true
@@ -241,7 +244,7 @@ jobs:
           cat << EOF > "$WORK/res/values/strings.xml"
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <string name="app_name">ShiftFlow FMD v${VERSION_NAME}</string>
+              <string name="app_name">FMD Shift Flow</string>
           </resources>
           EOF
 
@@ -611,7 +614,7 @@ jobs:
                                           .setPriority(Notification.PRIORITY_MAX)
                                           .setDefaults(Notification.DEFAULT_ALL);
                                   }
-                                  String safeTitle = title != null ? title : "ShiftFlow FMD";
+                                  String safeTitle = title != null ? title : "FMD Shift Flow";
                                   String safeMsg = msg != null ? msg : "";
                                   b.setContentTitle(safeTitle)
                                    .setContentText(safeMsg)
@@ -699,18 +702,64 @@ jobs:
           "$BUILD_TOOLS/zipalign" -f -p 4 "$WORK/unaligned.apk" "$WORK/aligned.apk"
 
           rm -f "$WORK/signing.keystore"
-          keytool -genkeypair -v \
-            -keystore "$WORK/signing.keystore" \
-            -storepass shiftflow1405 \
-            -keypass shiftflow1405 \
-            -alias shiftflow \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=ShiftFlow FMD, OU=Bioprocess, O=FMD, L=Tehran, ST=Tehran, C=IR"
+          KEYSTORE_READY=0
 
-          VERSIONED_APK="ShiftFlow-FMD-${RELEASE_TAG}.apk"
-          VERSIONED_ZIP="ShiftFlow-FMD-Android-Package-${RELEASE_TAG}.zip"
+          # 1. اولویت اول: کلید امضای ثابت از GitHub Secret (در صورت تعریف)
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            if echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$WORK/signing.keystore" 2>/dev/null && \
+               keytool -list -keystore "$WORK/signing.keystore" -storepass shiftflow1405 -alias shiftflow >/dev/null 2>&1; then
+              KEYSTORE_READY=1
+              echo "Using persistent signing.keystore from GitHub Secret."
+            else
+              rm -f "$WORK/signing.keystore"
+            fi
+          fi
+
+          # 2. اولویت دوم: بازیابی خودکار کلید امضای نسخه قبلی از GitHub Releases برای آپدیت بی‌دردسر روی نسخه‌های نصب‌شده
+          if [ "$KEYSTORE_READY" -eq 0 ] && [ -n "${GH_TOKEN:-}" ] && command -v gh >/dev/null 2>&1; then
+            mkdir -p "$WORK/prev_release"
+            PREV_TAGS=$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 5 --json tagName -q '.[].tagName' 2>/dev/null || true)
+            for PTAG in $PREV_TAGS; do
+              rm -rf "$WORK/prev_release/"*
+              if gh release download "$PTAG" --repo "${GITHUB_REPOSITORY}" --pattern "*-Android-Package-*.zip" --dir "$WORK/prev_release" >/dev/null 2>&1; then
+                PREV_ZIP=$(ls "$WORK/prev_release/"*-Android-Package-*.zip 2>/dev/null | head -n 1 || true)
+                if [ -n "$PREV_ZIP" ]; then
+                  python3 -c '
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1], "r") as z:
+              if "signing.keystore" in z.namelist():
+                  with open(sys.argv[2], "wb") as f:
+                      f.write(z.read("signing.keystore"))
+          ' "$PREV_ZIP" "$WORK/signing.keystore" 2>/dev/null || true
+                  if [ -s "$WORK/signing.keystore" ] && \
+                     keytool -list -keystore "$WORK/signing.keystore" -storepass shiftflow1405 -alias shiftflow >/dev/null 2>&1; then
+                    KEYSTORE_READY=1
+                    echo "Reusing persistent signing.keystore from release ${PTAG} (seamless in-place upgrades enabled)."
+                    break
+                  else
+                    rm -f "$WORK/signing.keystore"
+                  fi
+                fi
+              fi
+            done
+          fi
+
+          # 3. اولویت سوم: ساخت کلید اولیه در صورت نبود هیچ کلید قبلی
+          if [ "$KEYSTORE_READY" -eq 0 ]; then
+            echo "No previous signing.keystore found; generating initial persistent keystore..."
+            keytool -genkeypair -v \
+              -keystore "$WORK/signing.keystore" \
+              -storepass shiftflow1405 \
+              -keypass shiftflow1405 \
+              -alias shiftflow \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=FMD Shift Flow, OU=Bioprocess, O=FMD, L=Tehran, ST=Tehran, C=IR"
+          fi
+
+          VERSIONED_APK="FMD-Shift-Flow-${RELEASE_TAG}.apk"
+          VERSIONED_ZIP="FMD-Shift-Flow-Android-Package-${RELEASE_TAG}.zip"
 
           "$BUILD_TOOLS/apksigner" sign \
             --ks "$WORK/signing.keystore" \
@@ -729,21 +778,21 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSIONED_APK="ShiftFlow-FMD-${RELEASE_TAG}.apk"
-          VERSIONED_ZIP="ShiftFlow-FMD-Android-Package-${RELEASE_TAG}.zip"
+          VERSIONED_APK="FMD-Shift-Flow-${RELEASE_TAG}.apk"
+          VERSIONED_ZIP="FMD-Shift-Flow-Android-Package-${RELEASE_TAG}.zip"
 
           cat << EOF > release_notes.md
-          ## 📱 اپلیکیشن اندروید سامانه مدیریت شیفت تولید (ShiftFlow FMD ${RELEASE_TAG})
+          ## 📱 اپلیکیشن اندروید سامانه مدیریت شیفت تولید (FMD Shift Flow ${RELEASE_TAG})
 
           ### 📥 فایل‌های قابل دانلود در این نسخه (${RELEASE_TAG}):
-          - **\`${VERSIONED_APK}\`**: فایل نصبی اندروید با شماره نسخه **${RELEASE_TAG}** در نام برنامه و فایل (بدون نیاز به فیلترشکن)
-          - **\`ShiftFlow-FMD.apk\`**: لینک ثابت آخرین نسخه برای دانلود مستقیم
+          - **\`${VERSIONED_APK}\`**: فایل نصبی اندروید با شماره نسخه **${RELEASE_TAG}** در نام فایل (تا روی فایل نصبی نسخه‌های قبلی در پوشه دانلود جایگزین نشود)
+          - **\`ShiftFlow-FMD.apk\`**: لینک ثابت آخرین نسخه برای سازگاری با لینک‌های قبلی
           - **\`${VERSIONED_ZIP}\`**: پکیج کامل شامل فایل نصبی و کلید امضای دیجیتال
 
           ### ✨ امکانات و ویژگی‌های این نسخه:
-          - **نام برنامه همراه با شماره نسخه (\`ShiftFlow FMD ${RELEASE_TAG}\`)**: درج خودکار شماره نسخه در نام اپلیکیشن روی گوشی و فایل نصبی در هر بیلد جدید.
+          - **نام ثابت اپلیکیشن در گوشی (\`FMD Shift Flow\`) + آپدیت یکپارچه**: نام برنامه پس از نصب همیشه ثابت می‌ماند و با امضای دیجیتال یکسان، بدون نیاز به حذف نسخه قبلی روی آن آپدیت می‌شود.
           - **اتصال مستقیم و بدون فیلترشکن از طریق رله ابری Cloudflare (\`https://fmd-shift-flow.mehdi8705-68c.workers.dev\`)**: همگام‌سازی آنی جدول شیفت‌ها و دریافت نوتیفیکیشن‌ها در شبکه‌های داخلی بدون نیاز به VPN.
-          - **ارسال فوری نوتیفیکیشن اصلی گوشی (OS Notification)**: اطلاع‌رسانی لحظه‌ای جابجایی، افزودن یا حذف شیفت برای تمام نفرات درگیر + یادآور روزانه شیفت فردا.
+          - **ارسال فوری نوتیفیکیشن اصلی گوشی (OS Notification)**: اطلاع‌رسانی لحظه‌ای جابجایی، افزودن یا حذف شیفت برای نفرات درگیر، مدیر و سرپرستان + یادآور روزانه شیفت فردا.
           - **حفظ آرشیو کامل نسخه‌ها**: تمامی نسخه‌های قبلی در بخش [Releases](https://github.com/${GITHUB_REPOSITORY}/releases) برای دانلود و دسترسی همیشگی نگهداری می‌شوند.
           EOF
 
@@ -756,7 +805,7 @@ jobs:
               --clobber \
               --repo "${GITHUB_REPOSITORY}"
             gh release edit "${RELEASE_TAG}" \
-              --title "ShiftFlow FMD ${RELEASE_TAG}" \
+              --title "FMD Shift Flow ${RELEASE_TAG}" \
               --notes-file release_notes.md \
               --latest \
               --repo "${GITHUB_REPOSITORY}"
@@ -766,7 +815,7 @@ jobs:
               "ShiftFlow-FMD.apk" \
               "${VERSIONED_ZIP}" \
               --target "${GITHUB_SHA}" \
-              --title "ShiftFlow FMD ${RELEASE_TAG}" \
+              --title "FMD Shift Flow ${RELEASE_TAG}" \
               --notes-file release_notes.md \
               --latest \
               --repo "${GITHUB_REPOSITORY}"

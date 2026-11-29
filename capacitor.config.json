@@ -1,6 +1,6 @@
 {
   "appId": "ir.fmd.shiftflow.app",
-  "appName": "ShiftFlow FMD",
+  "appName": "FMD Shift Flow",
   "webDir": "dist",
   "bundledWebRuntime": false,
   "server": {

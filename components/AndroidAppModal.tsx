@@ -124,11 +124,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ className = 
   const [copiedLink, setCopiedLink] = useState(false);
   const [releaseInfo, setReleaseInfo] = useState<GitHubReleaseInfo>({
     tagName: 'v4.2.0',
-    name: 'ShiftFlow FMD v4.2.0',
+    name: 'FMD Shift Flow v4.2.0',
     publishedAt: '',
     htmlUrl: LATEST_RELEASE_PAGE_URL,
     apkDownloadUrl: LATEST_APK_DIRECT_URL,
-    apkFileName: 'ShiftFlow-FMD-v4.2.0.apk',
+    apkFileName: 'FMD-Shift-Flow-v4.2.0.apk',
   });
   const [previousReleases, setPreviousReleases] = useState<GitHubReleaseInfo[]>([]);
 
@@ -159,7 +159,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ className = 
       }
 
       const rawTag = String(data.tag_name);
-      const rawName = data.name ? String(data.name) : `ShiftFlow FMD ${rawTag}`;
+      const rawName = data.name ? String(data.name) : `FMD Shift Flow ${rawTag}`;
 
       return {
         tagName: rawTag,
@@ -167,7 +167,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ className = 
         publishedAt: pubDate,
         htmlUrl: data.html_url || `${ALL_RELEASES_PAGE_URL}/tag/${rawTag}`,
         apkDownloadUrl: versionedApk?.browser_download_url || LATEST_APK_DIRECT_URL,
-        apkFileName: versionedApk?.name || `ShiftFlow-FMD-${rawTag}.apk`,
+        apkFileName: versionedApk?.name || `FMD-Shift-Flow-${rawTag}.apk`,
         apkSizeMb: sizeMb,
       };
     };
@@ -286,6 +286,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ className = 
             {/* Direct APK Asset Link from Latest Release */}
             <a
               href={releaseInfo.apkDownloadUrl}
+              download={releaseInfo.apkFileName}
               target="_blank"
               rel="noopener noreferrer"
               className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-black text-xs sm:text-sm px-4 py-3.5 rounded-xl shadow-md transition cursor-pointer"
@@ -341,6 +342,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ className = 
                     </div>
                     <a
                       href={rel.apkDownloadUrl}
+                      download={rel.apkFileName}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold transition"

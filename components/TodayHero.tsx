@@ -64,15 +64,18 @@ export const TodayHero: React.FC<TodayHeroProps> = ({
     return () => clearInterval(timer);
   }, [schedule]);
 
-  const dayShiftCards = todayEntry ? (
+  const isShowingUpcomingMorning = Boolean(isOvernightCarryover && upcomingMorningEntry);
+  const dayEntry = isShowingUpcomingMorning ? upcomingMorningEntry : todayEntry;
+
+  const dayShiftCards = dayEntry ? (
     <div className="flex flex-col gap-1.5 h-full justify-center">
       <ShiftUserCard 
-        name={todayEntry.dayShiftPerson} 
+        name={dayEntry.dayShiftPerson} 
         type="Day" 
         showIcon={true} 
-        badgeLabel={todayEntry.extraDayPersons && todayEntry.extraDayPersons.length > 0 ? 'نفر اصلی' : undefined}
+        badgeLabel={dayEntry.extraDayPersons && dayEntry.extraDayPersons.length > 0 ? 'نفر اصلی' : undefined}
       />
-      {todayEntry.extraDayPersons && todayEntry.extraDayPersons.map((extraPerson, extraIdx) => (
+      {dayEntry.extraDayPersons && dayEntry.extraDayPersons.map((extraPerson, extraIdx) => (
         <ShiftUserCard 
           key={`today-extra-day-${extraIdx}`}
           name={extraPerson} 
@@ -123,36 +126,11 @@ export const TodayHero: React.FC<TodayHeroProps> = ({
               <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-emerald-400 ring-2 ring-white animate-pulse"></span>
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-sm sm:text-base md:text-lg font-black text-slate-900 tracking-tight leading-snug">
-                  وضعیت زنده شیفت امروز
-                </h2>
-                <span className={`inline-flex items-center gap-1 text-[10.5px] sm:text-[11px] font-black px-2.5 py-0.5 rounded-full border whitespace-nowrap ${
-                  liveShiftNow === 'DAY'
-                    ? 'bg-amber-50 text-amber-800 border-amber-200/90'
-                    : 'bg-indigo-50 text-indigo-800 border-indigo-200/90'
-                }`}>
-                  {liveShiftNow === 'DAY' ? <Sun size={12} className="text-amber-500 shrink-0" /> : <Moon size={12} className="text-indigo-600 shrink-0" />}
-                  <span>
-                    {liveShiftNow === 'DAY'
-                      ? 'نوبت روز فعال'
-                      : isOvernightCarryover
-                      ? 'نوبت شب فعال (تا ۰۸:۰۰)'
-                      : 'نوبت شب فعال'}
-                  </span>
-                </span>
-              </div>
+              <h2 className="text-sm sm:text-base md:text-lg font-black text-slate-900 tracking-tight leading-snug">
+                وضعیت زنده شیفت امروز
+              </h2>
               <p className="text-[11px] sm:text-xs text-slate-500 font-medium mt-0.5">
-                {isOvernightCarryover && todayEntry ? (
-                  <>
-                    ادامه شیفت شب {todayEntry.dayName} ({toPersianDigits(todayEntry.date)}) تا تعویض شیفت ساعت ۰۸:۰۰
-                    {upcomingMorningEntry?.dayShiftPerson ? (
-                      <span className="text-slate-600 font-bold"> • تحویل بعدی (۰۸:۰۰): {upcomingMorningEntry.dayShiftPerson}</span>
-                    ) : null}
-                  </>
-                ) : (
-                  'برنامه کشیک و پرسنل حاضر در شیفت جاری'
-                )}
+                برنامه کشیک و پرسنل حاضر در شیفت جاری
               </p>
             </div>
           </div>
@@ -196,31 +174,46 @@ export const TodayHero: React.FC<TodayHeroProps> = ({
              <>
                {/* Mobile Side-by-Side Compact View */}
                <div className="md:hidden space-y-2.5">
-                 <div className="grid grid-cols-2 gap-2">
+                 <div className="grid grid-cols-2 gap-2.5">
                    {/* Day Shift Tile */}
                    <div className={`rounded-xl p-2.5 border transition-colors ${
                      liveShiftNow === 'DAY'
-                       ? 'bg-orange-50/90 border-orange-300 ring-1 ring-amber-400/50'
-                       : 'bg-orange-50/60 border-orange-200/80'
+                       ? 'bg-amber-50/90 border-amber-300 shadow-xs'
+                       : 'bg-orange-50/45 border-orange-200/70'
                    }`}>
                      <div className="flex items-center justify-between gap-1 mb-1.5">
-                       <span className="inline-flex items-center gap-1 text-[11px] font-black text-amber-800">
-                         <Sun size={13} className="text-amber-500 shrink-0" />
+                       <span className="inline-flex items-center gap-1.5 text-[11px] font-black text-amber-800">
+                         {liveShiftNow === 'DAY' ? (
+                           <span className="relative inline-flex items-center justify-center w-5 h-5 rounded-full bg-amber-100 shadow-[0_0_10px_rgba(245,158,11,0.45)] shrink-0">
+                             <span className="absolute inset-0 rounded-full bg-amber-400/40 animate-ping [animation-duration:2.4s]"></span>
+                             <Sun size={12} className="relative text-amber-600" />
+                           </span>
+                         ) : (
+                           <Sun size={13} className="text-amber-500/75 shrink-0" />
+                         )}
                          <span>روز</span>
                        </span>
-                       <span className="text-[10px] font-bold text-amber-700/80 tabular-nums">۰۸–۱۹</span>
+                       {liveShiftNow === 'DAY' ? (
+                         <span className="text-[10px] font-black text-amber-700">
+                           فعال
+                         </span>
+                       ) : (
+                         <span className="text-[10px] font-bold text-amber-700/80 tabular-nums">
+                           {isShowingUpcomingMorning ? 'شروع ۰۸:۰۰' : '۰۸–۱۹'}
+                         </span>
+                       )}
                      </div>
                      <div className="font-black text-slate-900 text-xs sm:text-sm leading-snug break-words">
-                       {todayEntry.dayShiftPerson}
+                       {dayEntry?.dayShiftPerson}
                      </div>
-                     {todayEntry.originalDayShiftPerson && todayEntry.originalDayShiftPerson !== todayEntry.dayShiftPerson && (
+                     {dayEntry?.originalDayShiftPerson && dayEntry.originalDayShiftPerson !== dayEntry.dayShiftPerson && (
                        <div className="text-[10px] text-red-500 line-through decoration-red-300 mt-0.5">
-                         {todayEntry.originalDayShiftPerson}
+                         {dayEntry.originalDayShiftPerson}
                        </div>
                      )}
-                     {todayEntry.extraDayPersons && todayEntry.extraDayPersons.length > 0 && (
+                     {dayEntry?.extraDayPersons && dayEntry.extraDayPersons.length > 0 && (
                        <div className="mt-1.5 pt-1.5 border-t border-orange-200/70 space-y-1">
-                         {todayEntry.extraDayPersons.map((extraPerson, extraIdx) => (
+                         {dayEntry.extraDayPersons.map((extraPerson, extraIdx) => (
                            <div key={`m-today-d-${extraIdx}`} className="text-[10px] font-bold text-orange-900 bg-white/90 border border-orange-200 rounded-md px-1.5 py-0.5 truncate">
                              + {extraPerson}
                            </div>
@@ -232,15 +225,28 @@ export const TodayHero: React.FC<TodayHeroProps> = ({
                    {/* Night Shift Tile */}
                    <div className={`rounded-xl p-2.5 border transition-colors ${
                      liveShiftNow === 'NIGHT'
-                       ? 'bg-indigo-50/95 border-indigo-300 ring-1 ring-indigo-400/50'
-                       : 'bg-indigo-50/60 border-indigo-200/80'
+                       ? 'bg-indigo-50/95 border-indigo-300 shadow-xs'
+                       : 'bg-indigo-50/45 border-indigo-200/70'
                    }`}>
                      <div className="flex items-center justify-between gap-1 mb-1.5">
-                       <span className="inline-flex items-center gap-1 text-[11px] font-black text-indigo-800">
-                         <Moon size={13} className="text-indigo-600 shrink-0" />
+                       <span className="inline-flex items-center gap-1.5 text-[11px] font-black text-indigo-800">
+                         {liveShiftNow === 'NIGHT' ? (
+                           <span className="relative inline-flex items-center justify-center w-5 h-5 rounded-full bg-indigo-100 shadow-[0_0_10px_rgba(99,102,241,0.45)] shrink-0">
+                             <span className="absolute inset-0 rounded-full bg-indigo-400/40 animate-ping [animation-duration:2.4s]"></span>
+                             <Moon size={12} className="relative text-indigo-600" />
+                           </span>
+                         ) : (
+                           <Moon size={13} className="text-indigo-500/75 shrink-0" />
+                         )}
                          <span>شب</span>
                        </span>
-                       <span className="text-[10px] font-bold text-indigo-700/80 tabular-nums">۱۹–۰۸</span>
+                       {liveShiftNow === 'NIGHT' ? (
+                         <span className="text-[10px] font-black text-indigo-700 tabular-nums">
+                           {isOvernightCarryover ? 'تا ۰۸:۰۰' : 'فعال'}
+                         </span>
+                       ) : (
+                         <span className="text-[10px] font-bold text-indigo-700/80 tabular-nums">۱۹–۰۸</span>
+                       )}
                      </div>
                      <div className="font-black text-slate-900 text-xs sm:text-sm leading-snug break-words">
                        {todayEntry.nightShiftPerson}
@@ -275,21 +281,39 @@ export const TodayHero: React.FC<TodayHeroProps> = ({
                {/* Desktop Symmetrical 3-Column Grid (Aligned with Table Columns: Day -> Night -> Supervisor) */}
                <div className="hidden md:grid md:grid-cols-3 gap-3.5 items-stretch">
                  {/* 1. Day Shift */}
-                 <div className="flex flex-col gap-1.5 items-stretch bg-white p-2.5 rounded-xl border border-slate-200/80 shadow-2xs">
+                 <div className={`flex flex-col gap-1.5 items-stretch p-2.5 rounded-xl border transition-colors ${
+                   liveShiftNow === 'DAY'
+                     ? 'bg-amber-50/40 border-amber-300/90 shadow-xs'
+                     : 'bg-white border-slate-200/80 shadow-2xs'
+                 }`}>
                    <div className="flex items-center justify-between px-1">
-                     <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-800">
-                       <Sun size={14} className="text-amber-500 shrink-0" />
+                     <span className="inline-flex items-center gap-2 text-xs font-extrabold text-amber-800">
+                       {liveShiftNow === 'DAY' ? (
+                         <span className="relative inline-flex items-center justify-center w-6 h-6 rounded-full bg-amber-100 shadow-[0_0_10px_rgba(245,158,11,0.45)] shrink-0">
+                           <span className="absolute inset-0 rounded-full bg-amber-400/40 animate-ping [animation-duration:2.4s]"></span>
+                           <Sun size={14} className="relative text-amber-600" />
+                         </span>
+                       ) : (
+                         <Sun size={14} className="text-amber-500/75 shrink-0" />
+                       )}
                        <span>شیفت روز (۰۸ - ۱۹)</span>
                      </span>
-                     {todayEntry.extraDayPersons && todayEntry.extraDayPersons.length > 0 ? (
-                       <span className="text-[10px] font-black text-orange-700 bg-orange-100 px-2 py-0.5 rounded-full">
-                         {toPersianDigits(todayEntry.extraDayPersons.length + 1)} نفره
-                       </span>
-                     ) : liveShiftNow === 'DAY' ? (
-                       <span className="text-[10px] font-black text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.2 rounded-full">
-                         در حال انجام
-                       </span>
-                     ) : null}
+                     <div className="flex items-center gap-1.5">
+                       {dayEntry?.extraDayPersons && dayEntry.extraDayPersons.length > 0 && (
+                         <span className="text-[10px] font-black text-orange-700 bg-orange-100 px-2 py-0.5 rounded-md">
+                           {toPersianDigits(dayEntry.extraDayPersons.length + 1)} نفره
+                         </span>
+                       )}
+                       {isShowingUpcomingMorning ? (
+                         <span className="text-[10.5px] font-bold text-amber-700/85 tabular-nums">
+                           شروع ۰۸:۰۰
+                         </span>
+                       ) : liveShiftNow === 'DAY' ? (
+                         <span className="text-[10.5px] font-black text-amber-700">
+                           در حال انجام
+                         </span>
+                       ) : null}
+                     </div>
                    </div>
                    <div className="flex-1 flex flex-col justify-center">
                      {dayShiftCards}
@@ -297,21 +321,35 @@ export const TodayHero: React.FC<TodayHeroProps> = ({
                  </div>
 
                  {/* 2. Night Shift */}
-                 <div className="flex flex-col gap-1.5 items-stretch bg-white p-2.5 rounded-xl border border-slate-200/80 shadow-2xs">
+                 <div className={`flex flex-col gap-1.5 items-stretch p-2.5 rounded-xl border transition-colors ${
+                   liveShiftNow === 'NIGHT'
+                     ? 'bg-indigo-50/40 border-indigo-300/90 shadow-xs'
+                     : 'bg-white border-slate-200/80 shadow-2xs'
+                 }`}>
                    <div className="flex items-center justify-between px-1">
-                     <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-indigo-800">
-                       <Moon size={14} className="text-indigo-600 shrink-0" />
+                     <span className="inline-flex items-center gap-2 text-xs font-extrabold text-indigo-800">
+                       {liveShiftNow === 'NIGHT' ? (
+                         <span className="relative inline-flex items-center justify-center w-6 h-6 rounded-full bg-indigo-100 shadow-[0_0_10px_rgba(99,102,241,0.45)] shrink-0">
+                           <span className="absolute inset-0 rounded-full bg-indigo-400/40 animate-ping [animation-duration:2.4s]"></span>
+                           <Moon size={14} className="relative text-indigo-600" />
+                         </span>
+                       ) : (
+                         <Moon size={14} className="text-indigo-500/75 shrink-0" />
+                       )}
                        <span>شیفت شب (۱۹ - ۰۸)</span>
                      </span>
-                     {todayEntry.extraNightPersons && todayEntry.extraNightPersons.length > 0 ? (
-                       <span className="text-[10px] font-black text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded-full">
-                         {toPersianDigits(todayEntry.extraNightPersons.length + 1)} نفره
-                       </span>
-                     ) : liveShiftNow === 'NIGHT' ? (
-                       <span className="text-[10px] font-black text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.2 rounded-full">
-                         {isOvernightCarryover ? 'در حال انجام (تا ۰۸:۰۰)' : 'در حال انجام'}
-                       </span>
-                     ) : null}
+                     <div className="flex items-center gap-1.5">
+                       {todayEntry.extraNightPersons && todayEntry.extraNightPersons.length > 0 && (
+                         <span className="text-[10px] font-black text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded-md">
+                           {toPersianDigits(todayEntry.extraNightPersons.length + 1)} نفره
+                         </span>
+                       )}
+                       {liveShiftNow === 'NIGHT' ? (
+                         <span className="text-[10.5px] font-black text-indigo-700 tabular-nums">
+                           {isOvernightCarryover ? 'فعال تا ۰۸:۰۰' : 'در حال انجام'}
+                         </span>
+                       ) : null}
+                     </div>
                    </div>
                    <div className="flex-1 flex flex-col justify-center">
                      {nightShiftCards}
