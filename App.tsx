@@ -21,6 +21,7 @@ import { subscribeToCloudRoster, saveCloudRoster, resetCloudRoster, subscribeSyn
 import { unifyPersonnelAndShifts } from './utils/customFormatHandler';
 import { DEFAULT_PROCESS_DEFINITIONS, generateFullBioprocessCampaign } from './utils/bioprocessData';
 import { dispatchScheduleChangeNotifications } from './utils/shiftNotifications';
+import { checkAssignmentConflicts, scanScheduleConflicts, getConflictCellKey, ShiftConflict } from './utils/shiftConflicts';
 
 const MONTHS = [
     { name: 'فروردین', code: '01' },
@@ -1562,10 +1563,42 @@ const App: React.FC = () => {
     );
   };
 
-  const handleUpdateShift = (id: number, field: 'dayShiftPerson' | 'nightShiftPerson' | 'onCallPerson', value: string) => {
+  const [pendingShiftConflict, setPendingShiftConflict] = useState<{
+    personName: string;
+    date: string;
+    dayName: string;
+    shiftType: 'Day' | 'Night';
+    conflicts: ShiftConflict[];
+    onConfirm: () => void;
+  } | null>(null);
+
+  const handleUpdateShift = (
+    id: number,
+    field: 'dayShiftPerson' | 'nightShiftPerson' | 'onCallPerson',
+    value: string,
+    skipConflictCheck: boolean = false
+  ) => {
     const prev = scheduleRef.current;
     const currentEntry = prev.find(item => item.id === id);
     if (!currentEntry) return;
+
+    if (!skipConflictCheck && (field === 'dayShiftPerson' || field === 'nightShiftPerson')) {
+      const targetShiftType: 'Day' | 'Night' = field === 'dayShiftPerson' ? 'Day' : 'Night';
+      const conflicts = checkAssignmentConflicts(prev, currentEntry.date, targetShiftType, value, {
+        checkAutoRotation: field === 'nightShiftPerson',
+      });
+      if (conflicts.length > 0) {
+        setPendingShiftConflict({
+          personName: value,
+          date: currentEntry.date,
+          dayName: currentEntry.dayName,
+          shiftType: targetShiftType,
+          conflicts,
+          onConfirm: () => handleUpdateShift(id, field, value, true),
+        });
+        return;
+      }
+    }
 
     let newSched = prev;
     if (field === 'nightShiftPerson' && value && value !== 'نامشخص' && currentEntry.date) {
@@ -1598,10 +1631,33 @@ const App: React.FC = () => {
     setSchedule(newSched);
   };
 
-  const handleAddExtraPerson = (id: number, shiftType: 'Day' | 'Night', personName: string) => {
+  const handleAddExtraPerson = (
+    id: number,
+    shiftType: 'Day' | 'Night',
+    personName: string,
+    skipConflictCheck: boolean = false
+  ) => {
     if (!personName) return;
     const prev = scheduleRef.current;
     const currentEntry = prev.find(item => item.id === id);
+
+    if (!skipConflictCheck && currentEntry?.date) {
+      const conflicts = checkAssignmentConflicts(prev, currentEntry.date, shiftType, personName, {
+        checkAutoRotation: shiftType === 'Night',
+      });
+      if (conflicts.length > 0) {
+        setPendingShiftConflict({
+          personName,
+          date: currentEntry.date,
+          dayName: currentEntry.dayName,
+          shiftType,
+          conflicts,
+          onConfirm: () => handleAddExtraPerson(id, shiftType, personName, true),
+        });
+        return;
+      }
+    }
+
     const targetDate = currentEntry?.date ? getNextJalaliDate(currentEntry.date, 2) : null;
     const norm = (d: string) => d.split('/').map(p => p.padStart(2, '0')).join('/');
     const targetNorm = targetDate ? norm(targetDate) : null;
@@ -1659,10 +1715,34 @@ const App: React.FC = () => {
     setSchedule(newSched);
   };
 
-  const handleReplaceExtraPerson = (id: number, shiftType: 'Day' | 'Night', oldPerson: string, newPerson: string) => {
+  const handleReplaceExtraPerson = (
+    id: number,
+    shiftType: 'Day' | 'Night',
+    oldPerson: string,
+    newPerson: string,
+    skipConflictCheck: boolean = false
+  ) => {
     if (!newPerson) return;
     const prev = scheduleRef.current;
     const currentEntry = prev.find(item => item.id === id);
+
+    if (!skipConflictCheck && currentEntry?.date) {
+      const conflicts = checkAssignmentConflicts(prev, currentEntry.date, shiftType, newPerson, {
+        checkAutoRotation: shiftType === 'Night',
+      });
+      if (conflicts.length > 0) {
+        setPendingShiftConflict({
+          personName: newPerson,
+          date: currentEntry.date,
+          dayName: currentEntry.dayName,
+          shiftType,
+          conflicts,
+          onConfirm: () => handleReplaceExtraPerson(id, shiftType, oldPerson, newPerson, true),
+        });
+        return;
+      }
+    }
+
     const targetDate = currentEntry?.date ? getNextJalaliDate(currentEntry.date, 2) : null;
     const norm = (d: string) => d.split('/').map(p => p.padStart(2, '0')).join('/');
     const targetNorm = targetDate ? norm(targetDate) : null;
@@ -3327,12 +3407,28 @@ const App: React.FC = () => {
                                 </select>
                             </div>
                             
-                            {editViewMonth && (
+                            {editViewMonth && (() => {
+                                const editMonthRows = schedule.filter(s => s.date.startsWith(editViewMonth));
+                                const editMonthConflictReport = scanScheduleConflicts(schedule, editMonthRows);
+                                return (
                                 <div className="space-y-3">
                                     <div className="flex items-center gap-2 bg-indigo-50/90 text-indigo-900 border border-indigo-200/90 rounded-xl p-2.5 text-xs shadow-2xs">
                                         <Sparkles size={16} className="text-indigo-600 shrink-0" />
                                         <span><strong>چرخش خودکار:</strong> با انتخاب نام کارشناس برای شیفت شب، نام ایشان به صورت خودکار برای شیفت روزِ ۲ روز بعد تنظیم می‌شود (کاملاً قابل ویرایش و تعویض دستی).</span>
                                     </div>
+                                    {editMonthConflictReport.conflicts.length > 0 && (
+                                        <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 space-y-1.5 text-xs text-rose-900">
+                                            <div className="font-black flex items-center gap-1.5 text-rose-800">
+                                                <AlertTriangle size={15} className="text-rose-600 shrink-0" />
+                                                <span>هشدار تداخل و خستگی شیفت ({toPersianDigits(editMonthConflictReport.conflicts.length)} مورد در این ماه):</span>
+                                            </div>
+                                            <ul className="space-y-1 text-[11px] font-medium pr-5 list-disc">
+                                                {editMonthConflictReport.conflicts.map((c, idx) => (
+                                                    <li key={`${c.code}-${c.date}-${c.personName}-${idx}`}>{c.message}</li>
+                                                ))}
+                                            </ul>
+                                        </div>
+                                    )}
                                     <div className="overflow-x-auto max-h-[500px] rounded-lg border border-slate-200">
                                     <table className="w-full text-xs text-center border-collapse">
                                         <thead className="bg-slate-50 text-slate-700 sticky top-0 z-10 shadow-sm">
@@ -3345,21 +3441,37 @@ const App: React.FC = () => {
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-slate-100 bg-white">
-                                            {schedule.filter(s => s.date.startsWith(editViewMonth)).map(entry => (
+                                            {editMonthRows.map(entry => {
+                                                const rowDayConflicts = editMonthConflictReport.cellMap[getConflictCellKey(entry.date, 'Day')] || [];
+                                                const rowNightConflicts = editMonthConflictReport.cellMap[getConflictCellKey(entry.date, 'Night')] || [];
+                                                return (
                                                 <tr key={entry.id} className="hover:bg-slate-50 transition">
                                                     <td className={`p-2 ${entry.dayName === 'جمعه' || entry.isHoliday ? 'text-red-500 font-bold' : ''}`}>
                                                         {entry.dayName}
                                                     </td>
                                                     <td className="p-2 font-mono text-slate-500">{entry.date}</td>
-                                                    <td className="p-1">
+                                                    <td className={`p-1 ${rowDayConflicts.length > 0 ? 'bg-rose-50/70' : ''}`}>
                                                         <div className="space-y-1">
                                                             <select 
-                                                                className="w-full p-1 bg-white text-slate-900 border border-slate-200 rounded focus:border-amber-400 outline-none text-xs"
+                                                                className={`w-full p-1 text-slate-900 border rounded outline-none text-xs ${
+                                                                    rowDayConflicts.length > 0
+                                                                        ? 'bg-rose-50 border-rose-400 focus:border-rose-500 font-bold'
+                                                                        : 'bg-white border-slate-200 focus:border-amber-400'
+                                                                }`}
                                                                 value={entry.dayShiftPerson}
                                                                 onChange={(e) => handleUpdateShift(entry.id, 'dayShiftPerson', e.target.value)}
                                                             >
                                                                 {allEligibleShiftWorkers.map(s => <option key={s} value={s}>{s}</option>)}
                                                             </select>
+                                                            {rowDayConflicts.length > 0 && (
+                                                                <div
+                                                                    title={rowDayConflicts.map(c => c.message).join('\n')}
+                                                                    className="inline-flex items-center gap-0.5 text-[9.5px] font-black text-rose-700 bg-rose-100 border border-rose-200 rounded px-1.5 py-0.5"
+                                                                >
+                                                                    <AlertTriangle size={10} className="shrink-0" />
+                                                                    <span>{rowDayConflicts[0].shortLabel}</span>
+                                                                </div>
+                                                            )}
                                                             {entry.extraDayPersons && entry.extraDayPersons.map((extra, idx) => (
                                                                 <div key={idx} className="flex items-center justify-between bg-orange-50 border border-orange-200 rounded px-1.5 py-0.5 text-[10px]">
                                                                     <span className="font-bold text-orange-900 truncate">{extra} ({idx === 0 ? 'نفر ۲' : 'نفر ۳'})</span>
@@ -3374,15 +3486,28 @@ const App: React.FC = () => {
                                                             ))}
                                                         </div>
                                                     </td>
-                                                    <td className="p-1">
+                                                    <td className={`p-1 ${rowNightConflicts.length > 0 ? 'bg-rose-50/70' : ''}`}>
                                                         <div className="space-y-1">
                                                             <select 
-                                                                className="w-full p-1 bg-white text-slate-900 border border-slate-200 rounded focus:border-indigo-400 outline-none text-xs"
+                                                                className={`w-full p-1 text-slate-900 border rounded outline-none text-xs ${
+                                                                    rowNightConflicts.length > 0
+                                                                        ? 'bg-rose-50 border-rose-400 focus:border-rose-500 font-bold'
+                                                                        : 'bg-white border-slate-200 focus:border-indigo-400'
+                                                                }`}
                                                                 value={entry.nightShiftPerson}
                                                                 onChange={(e) => handleUpdateShift(entry.id, 'nightShiftPerson', e.target.value)}
                                                             >
                                                                 {allEligibleShiftWorkers.map(s => <option key={s} value={s}>{s}</option>)}
                                                             </select>
+                                                            {rowNightConflicts.length > 0 && (
+                                                                <div
+                                                                    title={rowNightConflicts.map(c => c.message).join('\n')}
+                                                                    className="inline-flex items-center gap-0.5 text-[9.5px] font-black text-rose-700 bg-rose-100 border border-rose-200 rounded px-1.5 py-0.5"
+                                                                >
+                                                                    <AlertTriangle size={10} className="shrink-0" />
+                                                                    <span>{rowNightConflicts[0].shortLabel}</span>
+                                                                </div>
+                                                            )}
                                                             {entry.extraNightPersons && entry.extraNightPersons.map((extra, idx) => (
                                                                 <div key={idx} className="flex items-center justify-between bg-indigo-50 border border-indigo-200 rounded px-1.5 py-0.5 text-[10px]">
                                                                     <span className="font-bold text-indigo-900 truncate">{extra} ({idx === 0 ? 'نفر ۲' : 'نفر ۳'})</span>
@@ -3407,12 +3532,14 @@ const App: React.FC = () => {
                                                         </select>
                                                     </td>
                                                 </tr>
-                                            ))}
+                                                );
+                                            })}
                                         </tbody>
                                     </table>
                                 </div>
                                 </div>
-                            )}
+                                );
+                            })()}
                         </div>
                     </div>
                 </div>
@@ -3824,6 +3951,79 @@ const App: React.FC = () => {
           }}
         />
       )}
+      {/* Smart Shift Conflict & Fatigue Confirmation Modal (Batch Edit / Extra Personnel) */}
+      {pendingShiftConflict && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 z-[99999] h-[100dvh] w-screen bg-slate-950/60 backdrop-blur-xs flex items-start pt-16 sm:items-center sm:pt-0 justify-center p-4 overflow-y-auto print:hidden"
+          dir="rtl"
+          onClick={() => setPendingShiftConflict(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border-2 border-rose-200 w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 sm:p-5 bg-rose-50 border-b border-rose-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <AlertTriangle size={20} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-black text-rose-950">
+                    هشدار تداخل و خستگی شیفت
+                  </h3>
+                  <p className="text-xs font-bold text-rose-800/85 truncate">
+                    {pendingShiftConflict.personName} • {pendingShiftConflict.shiftType === 'Day' ? 'شیفت روز' : 'شیفت شب'} ({pendingShiftConflict.dayName} {toPersianDigits(pendingShiftConflict.date)})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingShiftConflict(null)}
+                className="p-1.5 rounded-lg text-rose-400 hover:text-rose-700 hover:bg-rose-100 transition cursor-pointer shrink-0"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-3">
+              <ul className="space-y-2 text-xs sm:text-[13px] font-bold text-slate-800 leading-relaxed">
+                {pendingShiftConflict.conflicts.map((c, idx) => (
+                  <li key={`${c.code}-${idx}`} className="flex items-start gap-2 bg-rose-50/70 border border-rose-200/80 rounded-xl p-2.5">
+                    <span className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${c.severity === 'critical' ? 'bg-rose-600' : 'bg-amber-500'}`} />
+                    <span>{c.message}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-[11px] text-slate-500 font-medium">
+                در صورت بروز خطای سهوی روی «انصراف» بزنید تا شیفت قبلی بدون تغییر باقی بماند.
+              </p>
+            </div>
+
+            <div className="p-3.5 sm:p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingShiftConflict(null)}
+                className="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-black transition cursor-pointer"
+              >
+                انصراف (حفظ قبلی)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const action = pendingShiftConflict.onConfirm;
+                  setPendingShiftConflict(null);
+                  action();
+                }}
+                className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black transition shadow-xs cursor-pointer"
+              >
+                ثبت با وجود هشدار
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
       <OfflineIndicator />
     </div>
   );

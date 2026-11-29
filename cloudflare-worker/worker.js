@@ -27,6 +27,7 @@ const SECTION_KEYS = new Set([
   'dailyProcesses',
   'processDefinitions',
   'productionBatches',
+  'swapRequests',
 ]);
 const META_KEYS = new Set([
   'updatedAt',

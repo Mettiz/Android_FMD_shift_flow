@@ -149,13 +149,13 @@ export interface DashboardProps {
   onPrevMonth: () => void;
   onNextMonth: () => void;
   // Removed isEditable and onToggleEdit
-  onUpdateShift: (id: number, type: 'dayShiftPerson' | 'nightShiftPerson' | 'onCallPerson', newPerson: string) => void;
+  onUpdateShift: (id: number, type: 'dayShiftPerson' | 'nightShiftPerson' | 'onCallPerson', newPerson: string, skipConflictCheck?: boolean) => void;
   onToggleHoliday: (id: number) => void;
   onOpenReport: () => void;
   // Multi-person shift management
-  onAddExtraPerson?: (id: number, shiftType: 'Day' | 'Night', personName: string) => void;
+  onAddExtraPerson?: (id: number, shiftType: 'Day' | 'Night', personName: string, skipConflictCheck?: boolean) => void;
   onRemoveExtraPerson?: (id: number, shiftType: 'Day' | 'Night', personName: string) => void;
-  onReplaceExtraPerson?: (id: number, shiftType: 'Day' | 'Night', oldPerson: string, newPerson: string) => void;
+  onReplaceExtraPerson?: (id: number, shiftType: 'Day' | 'Night', oldPerson: string, newPerson: string, skipConflictCheck?: boolean) => void;
   // Locking props
   isLocked: boolean;
   onToggleLock: () => void;

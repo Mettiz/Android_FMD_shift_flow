@@ -4,7 +4,7 @@
  */
 import React, { useMemo, useState } from 'react';
 import { SHIFT_WEIGHTS, StatEntry, ShiftEntry, DashboardProps, DailyProcessTask, DailyProcessMap, ProcessDefinition } from '../types';
-import { Calendar, Moon, Filter, ChevronRight, ChevronLeft, Lock, Unlock, Sun, RefreshCw, Printer, FileText, CalendarRange, XCircle, X, Search, ChevronDown, ChevronUp, Scale, Activity, Trophy, Clock, Users, CheckCircle2, CalendarCheck, Crown, ShieldCheck, Globe, Layers, Check, Edit, UserPlus, Trash2, FlaskConical, Sparkles } from 'lucide-react';
+import { Calendar, Moon, Filter, ChevronRight, ChevronLeft, Lock, Unlock, Sun, RefreshCw, Printer, FileText, CalendarRange, XCircle, X, Search, ChevronDown, ChevronUp, Scale, Activity, Trophy, Clock, Users, CheckCircle2, CalendarCheck, Crown, ShieldCheck, Globe, Layers, Check, Edit, UserPlus, Trash2, FlaskConical, Sparkles, AlertTriangle } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, Legend, Sector } from 'recharts';
 import { ShiftUserCard } from './ShiftUserCard';
 import { TodayHero } from './TodayHero';
@@ -14,6 +14,7 @@ import { FairnessAnalysisCard, isPersonInShiftSlot } from './FairnessAnalysisCar
 import { DEFAULT_PROCESS_DEFINITIONS, generateFullBioprocessCampaign } from '../utils/bioprocessData';
 import { getTodayPersianDateStr } from '../utils/persianDate';
 import { getPersonColor } from '../utils/personnelColors';
+import { checkAssignmentConflicts, scanScheduleConflicts, getConflictCellKey, ShiftConflict } from '../utils/shiftConflicts';
 
 // --- Constants for Date Selectors ---
 const PERSIAN_MONTHS = [
@@ -168,11 +169,43 @@ export const Dashboard: React.FC<DashboardProps> = ({
     actionType?: 'change' | 'add';
   } | null>(null);
   const [quickEditNotice, setQuickEditNotice] = useState<string | null>(null);
+  const [pendingQuickConflict, setPendingQuickConflict] = useState<{
+    personName: string;
+    conflicts: ShiftConflict[];
+  } | null>(null);
+  const [isConflictSummaryExpanded, setIsConflictSummaryExpanded] = useState(false);
 
-  const handleQuickSelectPerson = (selectedPerson: string) => {
+  const closeQuickEditModal = () => {
+    setPendingQuickConflict(null);
+    setQuickEditNotice(null);
+    setQuickEditShift(null);
+  };
+
+  const handleQuickSelectPerson = (selectedPerson: string, forceOverride: boolean = false) => {
     if (!quickEditShift) return;
+
+    if (!forceOverride && quickEditShift.field !== 'onCallPerson') {
+      const targetShiftType: 'Day' | 'Night' =
+        quickEditShift.field === 'dayShiftPerson' || quickEditShift.field === 'extraDayPerson'
+          ? 'Day'
+          : 'Night';
+      const conflicts = checkAssignmentConflicts(
+        fullSchedule,
+        quickEditShift.date,
+        targetShiftType,
+        selectedPerson,
+        { checkAutoRotation: targetShiftType === 'Night' }
+      );
+      if (conflicts.length > 0) {
+        setPendingQuickConflict({ personName: selectedPerson, conflicts });
+        return;
+      }
+    }
+
+    setPendingQuickConflict(null);
+
     if (quickEditShift.field === 'dayShiftPerson' || quickEditShift.field === 'nightShiftPerson' || quickEditShift.field === 'onCallPerson') {
-      onUpdateShift(quickEditShift.id, quickEditShift.field, selectedPerson);
+      onUpdateShift(quickEditShift.id, quickEditShift.field, selectedPerson, true);
       if (quickEditShift.field === 'nightShiftPerson' && selectedPerson) {
         setQuickEditNotice(`پرسنل شیفت شب به «${selectedPerson}» تغییر یافت و به صورت خودکار برای شیفت روز ۲ روز بعد نیز تنظیم گردید (قابل ویرایش دستی).`);
       } else {
@@ -180,27 +213,27 @@ export const Dashboard: React.FC<DashboardProps> = ({
       }
     } else if (quickEditShift.field === 'extraDayPerson') {
       if (quickEditShift.actionType === 'add') {
-        onAddExtraPerson?.(quickEditShift.id, 'Day', selectedPerson);
+        onAddExtraPerson?.(quickEditShift.id, 'Day', selectedPerson, true);
         setQuickEditNotice(`همکار کمکی «${selectedPerson}» با موفقیت افزوده شد.`);
       } else {
         if (onReplaceExtraPerson) {
-          onReplaceExtraPerson(quickEditShift.id, 'Day', quickEditShift.currentPerson, selectedPerson);
+          onReplaceExtraPerson(quickEditShift.id, 'Day', quickEditShift.currentPerson, selectedPerson, true);
         } else {
           onRemoveExtraPerson?.(quickEditShift.id, 'Day', quickEditShift.currentPerson);
-          onAddExtraPerson?.(quickEditShift.id, 'Day', selectedPerson);
+          onAddExtraPerson?.(quickEditShift.id, 'Day', selectedPerson, true);
         }
         setQuickEditNotice(`پرسنل کمکی با موفقیت به «${selectedPerson}» تغییر یافت.`);
       }
     } else if (quickEditShift.field === 'extraNightPerson') {
       if (quickEditShift.actionType === 'add') {
-        onAddExtraPerson?.(quickEditShift.id, 'Night', selectedPerson);
+        onAddExtraPerson?.(quickEditShift.id, 'Night', selectedPerson, true);
         setQuickEditNotice(`همکار کمکی «${selectedPerson}» به شیفت شب افزوده شد و برای شیفت روز ۲ روز بعد نیز ثبت گردید.`);
       } else {
         if (onReplaceExtraPerson) {
-          onReplaceExtraPerson(quickEditShift.id, 'Night', quickEditShift.currentPerson, selectedPerson);
+          onReplaceExtraPerson(quickEditShift.id, 'Night', quickEditShift.currentPerson, selectedPerson, true);
         } else {
           onRemoveExtraPerson?.(quickEditShift.id, 'Night', quickEditShift.currentPerson);
-          onAddExtraPerson?.(quickEditShift.id, 'Night', selectedPerson);
+          onAddExtraPerson?.(quickEditShift.id, 'Night', selectedPerson, true);
         }
         setQuickEditNotice(`پرسنل کمکی با موفقیت به «${selectedPerson}» تغییر یافت.`);
       }
@@ -214,6 +247,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   const handleQuickRemoveExtra = () => {
     if (!quickEditShift || !quickEditShift.currentPerson) return;
+    setPendingQuickConflict(null);
     const shiftType = quickEditShift.field === 'extraDayPerson' ? 'Day' : 'Night';
     onRemoveExtraPerson?.(quickEditShift.id, shiftType, quickEditShift.currentPerson);
     setQuickEditNotice(`پرسنل کمکی «${quickEditShift.currentPerson}» با موفقیت حذف گردید.`);
@@ -475,6 +509,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
     if (!hidePastDaysMobile) return filteredSchedule;
     return filteredSchedule.filter((s) => s.date >= todayPersianDate);
   }, [filteredSchedule, hidePastDaysMobile, todayPersianDate]);
+
+  // Smart consecutive-shift & fatigue conflict scan for Manager mode (cross-month aware)
+  const scheduleConflictReport = useMemo(() => {
+    if (!isOwner) return { conflicts: [] as ShiftConflict[], cellMap: {} as Record<string, ShiftConflict[]> };
+    return scanScheduleConflicts(fullSchedule, baseScheduleForView);
+  }, [isOwner, fullSchedule, baseScheduleForView]);
 
   // Dedicated stats for individual selected person
   const selectedPersonStats = useMemo(() => {
@@ -1829,6 +1869,40 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             </div>
 
+            {/* Smart Shift Conflict & Fatigue Summary Strip (Manager Only) */}
+            {isOwner && scheduleConflictReport.conflicts.length > 0 && (
+              <div className="mb-3 rounded-2xl border border-rose-200 bg-rose-50/90 px-3.5 py-2.5 text-rose-950 shadow-2xs print:hidden">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-7 h-7 rounded-lg bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                      <AlertTriangle size={15} />
+                    </div>
+                    <div className="text-xs font-black leading-snug">
+                      هشدار تداخل و خستگی شیفت: {toPersianDigits(scheduleConflictReport.conflicts.length)} مورد شیفت پیوسته در این بازه شناسایی شد
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsConflictSummaryExpanded(prev => !prev)}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-800 bg-white/90 hover:bg-white border border-rose-200 px-2.5 py-1 rounded-lg transition cursor-pointer shrink-0"
+                  >
+                    <span>{isConflictSummaryExpanded ? 'بستن جزئیات' : 'مشاهده جزئیات'}</span>
+                    {isConflictSummaryExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                  </button>
+                </div>
+                {isConflictSummaryExpanded && (
+                  <ul className="mt-2.5 pt-2 border-t border-rose-200/80 space-y-1.5 text-[11.5px] font-medium text-rose-900">
+                    {scheduleConflictReport.conflicts.map((conflict, idx) => (
+                      <li key={`${conflict.code}-${conflict.date}-${conflict.personName}-${idx}`} className="flex items-start gap-1.5">
+                        <span className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${conflict.severity === 'critical' ? 'bg-rose-600' : 'bg-amber-500'}`} />
+                        <span>{conflict.message}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
             {/* Desktop Table (Screen Only) */}
             <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden hidden md:block print:hidden">
                <div className="overflow-x-auto">
@@ -1951,8 +2025,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                </td>
                              );
                            })()}
-                           {filterShiftType !== 'NIGHT' && (
-                           <td className="p-2 print:p-0.5 border border-slate-200 print:border-black">
+                           {filterShiftType !== 'NIGHT' && (() => {
+                             const dayConflicts = isOwner ? (scheduleConflictReport.cellMap[getConflictCellKey(entry.date, 'Day')] || []) : [];
+                             return (
+                           <td className={`p-2 print:p-0.5 border border-slate-200 print:border-black ${dayConflicts.length > 0 ? 'bg-rose-50/75 ring-1 ring-inset ring-rose-300/90' : ''}`}>
                               <div className="print:hidden">
                                 <div className="flex items-center justify-between gap-1 group/day">
                                   <div className="flex-1 min-w-0">
@@ -1962,6 +2038,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                         originalName={entry.originalDayShiftPerson}
                                     />
                                   </div>
+                                  {dayConflicts.length > 0 && (
+                                    <span
+                                      title={dayConflicts.map(c => c.message).join('\n')}
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-700 border border-rose-200 text-[9.5px] font-black shrink-0"
+                                    >
+                                      <AlertTriangle size={11} className="shrink-0" />
+                                      <span>{dayConflicts[0].shortLabel}</span>
+                                    </span>
+                                  )}
                                   {isOwner && (
                                     <div className="flex items-center gap-0.5 shrink-0 opacity-70 group-hover/day:opacity-100 transition">
                                       <button
@@ -2080,9 +2165,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                 ))}
                               </div>
                            </td>
-                           )}
-                           {filterShiftType !== 'DAY' && (
-                           <td className="p-2 print:p-0.5 border border-slate-200 print:border-black">
+                             );
+                           })()}
+                           {filterShiftType !== 'DAY' && (() => {
+                             const nightConflicts = isOwner ? (scheduleConflictReport.cellMap[getConflictCellKey(entry.date, 'Night')] || []) : [];
+                             return (
+                           <td className={`p-2 print:p-0.5 border border-slate-200 print:border-black ${nightConflicts.length > 0 ? 'bg-rose-50/75 ring-1 ring-inset ring-rose-300/90' : ''}`}>
                               <div className="print:hidden">
                                 <div className="flex items-center justify-between gap-1 group/night">
                                   <div className="flex-1 min-w-0">
@@ -2092,6 +2180,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                         originalName={entry.originalNightShiftPerson}
                                     />
                                   </div>
+                                  {nightConflicts.length > 0 && (
+                                    <span
+                                      title={nightConflicts.map(c => c.message).join('\n')}
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-700 border border-rose-200 text-[9.5px] font-black shrink-0"
+                                    >
+                                      <AlertTriangle size={11} className="shrink-0" />
+                                      <span>{nightConflicts[0].shortLabel}</span>
+                                    </span>
+                                  )}
                                   {isOwner && (
                                     <div className="flex items-center gap-0.5 shrink-0 opacity-70 group-hover/night:opacity-100 transition">
                                       <button
@@ -2210,7 +2307,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                 ))}
                               </div>
                            </td>
-                           )}
+                             );
+                           })()}
                            <td className="p-2 print:p-0.5 border border-slate-200 print:border-black">
                               <div className="print:hidden">
                                 <div className="flex items-center justify-between gap-1 group/super">
@@ -2406,8 +2504,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     {/* Shift Grid: 2 columns when ALL, or single full-width column when DAY or NIGHT */}
                     <div className={`grid ${filterShiftType === 'ALL' ? 'grid-cols-2' : 'grid-cols-1'} gap-2`}>
                       {/* Day Shift Column (hidden when Only Night is selected) */}
-                      {filterShiftType !== 'NIGHT' && (
-                      <div className={`${dayTileTone} border rounded-xl p-2.5 flex flex-col justify-between transition-all`}>
+                      {filterShiftType !== 'NIGHT' && (() => {
+                        const mDayConflicts = isOwner ? (scheduleConflictReport.cellMap[getConflictCellKey(entry.date, 'Day')] || []) : [];
+                        return (
+                      <div className={`${mDayConflicts.length > 0 ? 'bg-rose-50/90 border-rose-300 ring-1 ring-rose-300/80' : dayTileTone} border rounded-xl p-2.5 flex flex-col justify-between transition-all`}>
                         <div>
                           <div className="flex items-center justify-between gap-1 mb-1.5">
                             <div className="flex items-center gap-1 min-w-0">
@@ -2456,6 +2556,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           <div className="font-black text-slate-900 text-[13px] leading-snug break-words">
                             {entry.dayShiftPerson}
                           </div>
+                          {mDayConflicts.length > 0 && (
+                            <div
+                              title={mDayConflicts.map(c => c.message).join('\n')}
+                              className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-200 text-[9.5px] font-black"
+                            >
+                              <AlertTriangle size={10} className="shrink-0" />
+                              <span>{mDayConflicts[0].shortLabel}</span>
+                            </div>
+                          )}
                           {entry.originalDayShiftPerson && entry.originalDayShiftPerson !== entry.dayShiftPerson && (
                             <div className="text-[10px] text-red-500 line-through decoration-red-300 mt-0.5">
                               {entry.originalDayShiftPerson}
@@ -2513,11 +2622,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           </div>
                         )}
                       </div>
-                      )}
+                        );
+                      })()}
 
                       {/* Night Shift Column (hidden when Only Day is selected) */}
-                      {filterShiftType !== 'DAY' && (
-                      <div className={`${nightTileTone} border rounded-xl p-2.5 flex flex-col justify-between transition-all`}>
+                      {filterShiftType !== 'DAY' && (() => {
+                        const mNightConflicts = isOwner ? (scheduleConflictReport.cellMap[getConflictCellKey(entry.date, 'Night')] || []) : [];
+                        return (
+                      <div className={`${mNightConflicts.length > 0 ? 'bg-rose-50/90 border-rose-300 ring-1 ring-rose-300/80' : nightTileTone} border rounded-xl p-2.5 flex flex-col justify-between transition-all`}>
                         <div>
                           <div className="flex items-center justify-between gap-1 mb-1.5">
                             <div className="flex items-center gap-1 min-w-0">
@@ -2566,6 +2678,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           <div className="font-black text-slate-900 text-[13px] leading-snug break-words">
                             {entry.nightShiftPerson}
                           </div>
+                          {mNightConflicts.length > 0 && (
+                            <div
+                              title={mNightConflicts.map(c => c.message).join('\n')}
+                              className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-200 text-[9.5px] font-black"
+                            >
+                              <AlertTriangle size={10} className="shrink-0" />
+                              <span>{mNightConflicts[0].shortLabel}</span>
+                            </div>
+                          )}
                           {entry.originalNightShiftPerson && entry.originalNightShiftPerson !== entry.nightShiftPerson && (
                             <div className="text-[10px] text-red-500 line-through decoration-red-300 mt-0.5">
                               {entry.originalNightShiftPerson}
@@ -2623,7 +2744,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           </div>
                         )}
                       </div>
-                      )}
+                        );
+                      })()}
                     </div>
 
                     {/* Compact Supervisor Strip */}
@@ -3081,7 +3203,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       {quickEditShift && (
         <div 
           className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-150 print:hidden"
-          onClick={() => setQuickEditShift(null)}
+          onClick={closeQuickEditModal}
         >
           <div 
             className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden animate-in zoom-in-95 relative"
@@ -3115,7 +3237,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setQuickEditShift(null)}
+                onClick={closeQuickEditModal}
                 className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-200/60 transition cursor-pointer"
               >
                 <X size={18} />
@@ -3154,6 +3276,43 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 p-3 rounded-xl text-xs font-bold flex items-center gap-2 animate-in fade-in">
                       <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
                       <span>{quickEditNotice}</span>
+                    </div>
+                  )}
+
+                  {/* Smart Fatigue & Consecutive-Shift Conflict Confirmation Box */}
+                  {pendingQuickConflict && (
+                    <div className="bg-rose-50 border-2 border-rose-300 rounded-2xl p-3.5 space-y-3 shadow-sm animate-in fade-in">
+                      <div className="flex items-start gap-2.5">
+                        <div className="w-8 h-8 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 mt-0.5">
+                          <AlertTriangle size={16} />
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <h4 className="text-xs sm:text-sm font-black text-rose-950">
+                            هشدار تداخل و خستگی شیفت برای «{pendingQuickConflict.personName}»
+                          </h4>
+                          <ul className="space-y-1 text-[11.5px] font-bold text-rose-900 leading-relaxed">
+                            {pendingQuickConflict.conflicts.map((c, idx) => (
+                              <li key={`${c.code}-${idx}`}>• {c.message}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setPendingQuickConflict(null)}
+                          className="px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-black transition cursor-pointer"
+                        >
+                          انصراف و انتخاب فرد دیگر
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleQuickSelectPerson(pendingQuickConflict.personName, true)}
+                          className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black transition shadow-xs cursor-pointer"
+                        >
+                          ثبت با وجود هشدار
+                        </button>
+                      </div>
                     </div>
                   )}
 
@@ -3196,15 +3355,38 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       {getQuickEditCandidates().map((name) => {
                         const isCurrent = name === quickEditShift.currentPerson;
                         const personColor = GET_PERSON_COLOR(name, personnelList);
+                        const candidateConflicts =
+                          !isCurrent && quickEditShift.field !== 'onCallPerson'
+                            ? checkAssignmentConflicts(
+                                fullSchedule,
+                                quickEditShift.date,
+                                quickEditShift.field === 'dayShiftPerson' || quickEditShift.field === 'extraDayPerson'
+                                  ? 'Day'
+                                  : 'Night',
+                                name,
+                                {
+                                  checkAutoRotation:
+                                    quickEditShift.field === 'nightShiftPerson' ||
+                                    quickEditShift.field === 'extraNightPerson',
+                                }
+                              )
+                            : [];
+                        const hasConflict = candidateConflicts.length > 0;
+                        const isCritical = candidateConflicts.some(c => c.severity === 'critical');
                         return (
                           <button
                             key={name}
                             type="button"
                             onClick={() => handleQuickSelectPerson(name)}
-                            className={`flex items-center justify-between p-2.5 rounded-xl border text-right transition-all cursor-pointer ${
+                            title={hasConflict ? candidateConflicts.map(c => c.message).join('\n') : undefined}
+                            className={`flex items-center justify-between gap-1.5 p-2.5 rounded-xl border text-right transition-all cursor-pointer ${
                               isCurrent
                                 ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-200 shadow-xs'
-                                : 'bg-white hover:bg-slate-50 border-slate-200 hover:border-slate-300'
+                                : hasConflict
+                                  ? isCritical
+                                    ? 'bg-rose-50/75 hover:bg-rose-100/80 border-rose-200 hover:border-rose-300'
+                                    : 'bg-amber-50/75 hover:bg-amber-100/80 border-amber-200 hover:border-amber-300'
+                                  : 'bg-white hover:bg-slate-50 border-slate-200 hover:border-slate-300'
                             }`}
                           >
                             <div className="flex items-center gap-2 min-w-0">
@@ -3216,11 +3398,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                 {name}
                               </span>
                             </div>
-                            {isCurrent && (
+                            {isCurrent ? (
                               <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded shrink-0">
                                 فعلی
                               </span>
-                            )}
+                            ) : hasConflict ? (
+                              <span className={`inline-flex items-center gap-0.5 text-[9.5px] font-black px-1.5 py-0.5 rounded-md shrink-0 ${
+                                isCritical
+                                  ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                                  : 'bg-amber-100 text-amber-800 border border-amber-200'
+                              }`}>
+                                <AlertTriangle size={10} className="shrink-0" />
+                                <span>{candidateConflicts[0].shortLabel}</span>
+                              </span>
+                            ) : null}
                           </button>
                         );
                       })}
@@ -3233,7 +3424,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <div className="p-3 sm:p-4 border-t border-slate-100 bg-slate-50/50 flex justify-end">
               <button
                 type="button"
-                onClick={() => setQuickEditShift(null)}
+                onClick={closeQuickEditModal}
                 className="text-xs font-bold text-slate-600 hover:text-slate-800 bg-slate-100 hover:bg-slate-200 px-4 py-2 rounded-xl transition cursor-pointer"
               >
                 بستن

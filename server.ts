@@ -200,6 +200,7 @@ async function startServer() {
         ap: state.adminPassword || '',
         h: Array.isArray(state.schedule) ? state.schedule.filter((x: any) => x.isHoliday).map((x: any) => x.date) : [],
         pl: (state.personnelList || []).map((x: any) => `${x.name}:${x.color}:${x.isActive}:${(x.roles || []).join(',')}`),
+        sr: (state.swapRequests || []).map((r: any) => `${r.id}:${r.status}:${r.reviewedAt || ''}`),
       });
     } catch {
       return '';

@@ -13,7 +13,7 @@ import {
   Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import { ShiftEntry, Personnel, PublishedRange, DailyProcessMap, ProcessDefinition } from '../types';
+import { ShiftEntry, Personnel, PublishedRange, DailyProcessMap, ProcessDefinition, ShiftSwapRequest } from '../types';
 
 export enum OperationType {
   CREATE = 'create',
@@ -68,6 +68,7 @@ export interface CloudRosterState {
   dailyProcesses?: DailyProcessMap;
   processDefinitions?: ProcessDefinition[];
   showProcessSchedule?: boolean;
+  swapRequests?: ShiftSwapRequest[];
   updatedAt: string;
   _version?: number;
   _revision?: number;
@@ -667,6 +668,9 @@ export function subscribeToCloudRoster(
         (x) =>
           `${x.id}:${x.name}:${x.category || ''}:${x.defaultVessel || ''}:${x.defaultMedium || ''}:${x.durationDays || 0}:${x.color || ''}:${x.description || ''}`
       ),
+      sr: (d.swapRequests || []).map(
+        (r) => `${r.id}:${r.status}:${r.reviewedAt || ''}:${r.reviewNote || ''}`
+      ),
     });
   };
 
@@ -826,6 +830,7 @@ export function subscribeToCloudRoster(
     'shiftflow_daily_processes_v2',
     'shiftflow_process_definitions_v2',
     'shiftflow_show_process_schedule_v2',
+    'shiftflow_swap_requests_v1',
     'shiftflow_admin_password',
     'shiftflow_updated_at',
   ]);
@@ -841,6 +846,7 @@ export function subscribeToCloudRoster(
       const dpRaw = localStorage.getItem('shiftflow_daily_processes_v2');
       const pdRaw = localStorage.getItem('shiftflow_process_definitions_v2');
       const showProcRaw = localStorage.getItem('shiftflow_show_process_schedule_v2');
+      const swapReqRaw = localStorage.getItem('shiftflow_swap_requests_v1');
       const pwdRaw = localStorage.getItem('shiftflow_admin_password');
       const updatedRaw = localStorage.getItem('shiftflow_updated_at');
 
@@ -857,6 +863,7 @@ export function subscribeToCloudRoster(
         ...(dpRaw ? { dailyProcesses: JSON.parse(dpRaw) } : {}),
         ...(pdRaw ? { processDefinitions: JSON.parse(pdRaw) } : {}),
         ...(showProcRaw !== null ? { showProcessSchedule: showProcRaw === 'true' } : {}),
+        ...(swapReqRaw ? { swapRequests: JSON.parse(swapReqRaw) } : {}),
         ...(pwdRaw ? { adminPassword: pwdRaw } : {}),
         updatedAt: updatedRaw || new Date().toISOString(),
       };

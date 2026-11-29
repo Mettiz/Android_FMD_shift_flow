@@ -1,4 +1,4 @@
-import { ShiftEntry, DailyProcessMap, Personnel } from '../types';
+import { ShiftEntry, DailyProcessMap, Personnel, ShiftSwapRequest } from '../types';
 import { getTodayPersianParts, getNextJalaliDate, toPersianDigits, toEnglishDigits, jalaliToGregorian } from './persianDate';
 
 export interface ShiftNotificationItem {
@@ -1033,6 +1033,145 @@ export function dispatchScheduleChangeNotifications(
   });
 
   // 4. Broadcast custom DOM event so UserSettingsButton immediately updates its badge, history, and live floating banner
+  if (typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(
+        new CustomEvent('shiftflow-notifications-updated', {
+          detail: {
+            added: freshItems,
+            history: updatedHistory,
+            latest: freshItems[0],
+          },
+        })
+      );
+    } catch {}
+  }
+
+  return freshItems;
+}
+
+/**
+ * Dispatches real-time in-app & OS notifications when Shift Swap Requests are created, approved, or rejected.
+ * - New pending request: notifies Managers, Supervisors, and the target coworker.
+ * - Approved / Rejected request: notifies the requester, target coworker, and Managers/Supervisors.
+ */
+export function dispatchSwapRequestNotifications(
+  prevRequests: ShiftSwapRequest[],
+  nextRequests: ShiftSwapRequest[],
+  options?: { personnelList?: Personnel[]; schedule?: ShiftEntry[]; isOwner?: boolean }
+): ShiftNotificationItem[] {
+  if (!Array.isArray(nextRequests) || nextRequests.length === 0) return [];
+  const settings = loadUserAndroidSettings();
+  if (!settings.notifyOnShiftChange) return [];
+
+  const selectedPerson = (settings.selectedPerson || '').trim();
+  const selectedKey = normalizePersonNameKey(selectedPerson);
+  const isMgrOrSup = isManagerOrSupervisorUser(
+    selectedPerson,
+    options?.personnelList,
+    options?.schedule,
+    options?.isOwner
+  );
+
+  if (!selectedKey && !isMgrOrSup) return [];
+
+  const prevMap = new Map<string, ShiftSwapRequest>();
+  for (const r of prevRequests || []) {
+    if (r?.id) prevMap.set(r.id, r);
+  }
+
+  const nowIso = new Date().toISOString();
+  const persianTime = getNowPersianTimeStr();
+  const generated: ShiftNotificationItem[] = [];
+
+  for (const req of nextRequests) {
+    if (!req?.id) continue;
+    const prev = prevMap.get(req.id);
+    const reqKey = normalizePersonNameKey(req.requesterName);
+    const targetKey = normalizePersonNameKey(req.targetPersonName);
+    const isRequester = Boolean(selectedKey && selectedKey === reqKey);
+    const isTarget = Boolean(selectedKey && selectedKey === targetKey);
+
+    const srcShiftLabel = req.sourceShiftType === 'Day' ? 'شیفت روز' : 'شیفت شب';
+    const srcDateFa = toPersianDigits(req.sourceDate);
+    const swapSummary =
+      req.requestType === 'mutual_swap' && req.targetDate && req.targetShiftType
+        ? `تعویض ${srcShiftLabel} ${srcDateFa} (${req.requesterName}) با ${req.targetShiftType === 'Day' ? 'شیفت روز' : 'شیفت شب'} ${toPersianDigits(req.targetDate)} (${req.targetPersonName})`
+        : `واگذاری ${srcShiftLabel} ${srcDateFa} از ${req.requesterName} به ${req.targetPersonName}`;
+
+    // Case 1: Brand new pending request
+    if (!prev && req.status === 'pending') {
+      if (isMgrOrSup || isTarget) {
+        const ownerLabel = selectedPerson || MANAGER_NOTIF_OWNER_LABEL;
+        generated.push({
+          id: `swap-req-new-${req.id}`,
+          timestamp: nowIso,
+          persianTime,
+          personName: ownerLabel,
+          type: 'swap_added',
+          title: isTarget
+            ? `پیشنهاد جابه‌جایی شیفت از ${req.requesterName}`
+            : `درخواست جدید جابه‌جایی شیفت (${req.sourceDayName} ${srcDateFa})`,
+          message: isTarget
+            ? `${req.requesterName} درخواست ${swapSummary} ثبت کرده است (در انتظار تأیید مدیریت).`
+            : `${swapSummary} ثبت شد و در انتظار بررسی و تأیید است.${req.reason ? ` دلیل: ${req.reason}` : ''}`,
+          shiftDate: req.sourceDate,
+          shiftDayName: req.sourceDayName,
+          shiftKind: req.sourceShiftType,
+          read: false,
+        });
+      }
+    }
+
+    // Case 2: Status changed from pending -> approved or rejected
+    if (prev && prev.status === 'pending' && (req.status === 'approved' || req.status === 'rejected')) {
+      if (isRequester || isTarget) {
+        const isApproved = req.status === 'approved';
+        generated.push({
+          id: `swap-req-${req.status}-${req.id}`,
+          timestamp: nowIso,
+          persianTime,
+          personName: selectedPerson,
+          type: isApproved ? 'swap_added' : 'swap_removed',
+          title: isApproved
+            ? `تأیید درخواست جابه‌جایی شیفت (${srcDateFa})`
+            : `رد درخواست جابه‌جایی شیفت (${srcDateFa})`,
+          message: isApproved
+            ? `درخواست ${swapSummary} توسط ${req.reviewedBy || 'مدیریت'} تأیید و در جدول شیفت اعمال شد.`
+            : `درخواست ${swapSummary} توسط ${req.reviewedBy || 'مدیریت'} رد شد.${req.reviewNote ? ` توضیح: ${req.reviewNote}` : ''}`,
+          shiftDate: req.sourceDate,
+          shiftDayName: req.sourceDayName,
+          shiftKind: req.sourceShiftType,
+          read: false,
+        });
+      }
+    }
+  }
+
+  if (generated.length === 0) return [];
+
+  const currentHistory = loadNotificationHistory();
+  const existingFps = new Set(currentHistory.map((item) => getNotificationFingerprint(item)));
+  const dismissedKeys = loadDismissedNotificationKeys();
+
+  const freshItems = generated.filter((item) => {
+    const fp = getNotificationFingerprint(item);
+    return !dismissedKeys.has(fp) && !existingFps.has(fp);
+  });
+
+  if (freshItems.length === 0) return [];
+
+  const updatedHistory = [...freshItems, ...currentHistory].slice(0, 60);
+  saveNotificationHistory(updatedHistory);
+  playNotificationChime(settings.soundEnabled);
+  triggerAndroidHaptic([80, 50, 120], settings.hapticEnabled);
+
+  freshItems.slice(0, 3).forEach((item, idx) => {
+    setTimeout(() => {
+      sendNativeAndroidNotification(item.title, item.message, item.id);
+    }, idx * 80);
+  });
+
   if (typeof window !== 'undefined') {
     try {
       window.dispatchEvent(
