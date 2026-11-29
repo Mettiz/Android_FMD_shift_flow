@@ -1,6 +1,7 @@
 // ShiftFlow FMD - OS Notification & Background Schedule Sync Handler for Service Worker
 const BG_STATE = {
   selectedPerson: '',
+  receiveAllShiftChanges: false,
   lastUpdatedAt: '',
   lastScheduleJson: '',
   notifyOnShiftChange: true,
@@ -170,7 +171,8 @@ function extractSwYearMonth(dateStr) {
 
 async function checkServerScheduleInBackground(forceCheck = false) {
   const person = (BG_STATE.selectedPerson || '').trim();
-  if (!BG_STATE.notifyOnShiftChange || !person) return;
+  const receiveAll = Boolean(BG_STATE.receiveAllShiftChanges);
+  if (!BG_STATE.notifyOnShiftChange || (!person && !receiveAll)) return;
   try {
     const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const hasVisibleClient = clientList.some((c) => c.visibilityState === 'visible');
@@ -212,105 +214,184 @@ async function checkServerScheduleInBackground(forceCheck = false) {
       const oldEntry = oldMap.get(newEntry.date);
       if (!oldEntry) continue;
 
-      const oldR = getRoles(oldEntry, person);
-      const newR = getRoles(newEntry, person);
-      const newDay = newR.dayAll || [];
-      const newNight = newR.nightAll || [];
+      let notifiedDay = false;
+      let notifiedNight = false;
+      let notifiedOnCall = false;
 
-      if (oldR.isDay && !newR.isDay) {
-        await self.registration.showNotification(
-          `جابجایی/حذف از شیفت روز (${newEntry.dayName} ${newEntry.date})`,
-          {
-            body: `${person} عزیز، شما از شیفت روز ${newEntry.dayName} (${newEntry.date}) برداشته شدید (جایگزین: ${newDay.join(' و ') || 'نامشخص'}).`,
-            icon: './pwa-192x192.png',
-            badge: './pwa-192x192.png',
-            dir: 'rtl',
-            lang: 'fa',
-            vibrate: [200, 100, 250, 100, 300],
-            tag: `sw-day-rem-${newEntry.date}-${Date.now()}`,
-            renotify: true,
-            requireInteraction: true,
-          }
-        );
-      } else if (!oldR.isDay && newR.isDay) {
-        await self.registration.showNotification(
-          `ثبت شیفت روز جدید (${newEntry.dayName} ${newEntry.date})`,
-          {
-            body: `${person} عزیز، شما برای شیفت روز ${newEntry.dayName} (${newEntry.date}) ثبت شدید.`,
-            icon: './pwa-192x192.png',
-            badge: './pwa-192x192.png',
-            dir: 'rtl',
-            lang: 'fa',
-            vibrate: [200, 100, 250, 100, 300],
-            tag: `sw-day-add-${newEntry.date}-${Date.now()}`,
-            renotify: true,
-            requireInteraction: true,
-          }
-        );
+      if (person) {
+        const oldR = getRoles(oldEntry, person);
+        const newR = getRoles(newEntry, person);
+        const newDay = newR.dayAll || [];
+        const newNight = newR.nightAll || [];
+
+        if (oldR.isDay && !newR.isDay) {
+          notifiedDay = true;
+          await self.registration.showNotification(
+            `جابجایی/حذف از شیفت روز (${newEntry.dayName} ${newEntry.date})`,
+            {
+              body: `${person} عزیز، شما از شیفت روز ${newEntry.dayName} (${newEntry.date}) برداشته شدید (جایگزین: ${newDay.join(' و ') || 'نامشخص'}).`,
+              icon: './pwa-192x192.png',
+              badge: './pwa-192x192.png',
+              dir: 'rtl',
+              lang: 'fa',
+              vibrate: [200, 100, 250, 100, 300],
+              tag: `sw-day-rem-${newEntry.date}-${Date.now()}`,
+              renotify: true,
+              requireInteraction: true,
+            }
+          );
+        } else if (!oldR.isDay && newR.isDay) {
+          notifiedDay = true;
+          await self.registration.showNotification(
+            `ثبت شیفت روز جدید (${newEntry.dayName} ${newEntry.date})`,
+            {
+              body: `${person} عزیز، شما برای شیفت روز ${newEntry.dayName} (${newEntry.date}) ثبت شدید.`,
+              icon: './pwa-192x192.png',
+              badge: './pwa-192x192.png',
+              dir: 'rtl',
+              lang: 'fa',
+              vibrate: [200, 100, 250, 100, 300],
+              tag: `sw-day-add-${newEntry.date}-${Date.now()}`,
+              renotify: true,
+              requireInteraction: true,
+            }
+          );
+        }
+
+        if (oldR.isNight && !newR.isNight) {
+          notifiedNight = true;
+          await self.registration.showNotification(
+            `جابجایی/حذف از شیفت شب (${newEntry.dayName} ${newEntry.date})`,
+            {
+              body: `${person} عزیز، شما از شیفت شب ${newEntry.dayName} (${newEntry.date}) برداشته شدید (جایگزین: ${newNight.join(' و ') || 'نامشخص'}).`,
+              icon: './pwa-192x192.png',
+              badge: './pwa-192x192.png',
+              dir: 'rtl',
+              lang: 'fa',
+              vibrate: [200, 100, 250, 100, 300],
+              tag: `sw-night-rem-${newEntry.date}-${Date.now()}`,
+              renotify: true,
+              requireInteraction: true,
+            }
+          );
+        } else if (!oldR.isNight && newR.isNight) {
+          notifiedNight = true;
+          await self.registration.showNotification(
+            `ثبت شیفت شب جدید (${newEntry.dayName} ${newEntry.date})`,
+            {
+              body: `${person} عزیز، شما برای شیفت شب ${newEntry.dayName} (${newEntry.date}) ثبت شدید.`,
+              icon: './pwa-192x192.png',
+              badge: './pwa-192x192.png',
+              dir: 'rtl',
+              lang: 'fa',
+              vibrate: [200, 100, 250, 100, 300],
+              tag: `sw-night-add-${newEntry.date}-${Date.now()}`,
+              renotify: true,
+              requireInteraction: true,
+            }
+          );
+        }
+
+        if (!oldR.isOnCall && newR.isOnCall) {
+          notifiedOnCall = true;
+          await self.registration.showNotification(
+            `ثبت کشیک سرپرستی (${newEntry.dayName} ${newEntry.date})`,
+            {
+              body: `${person} عزیز، شما به عنوان سرپرست آنکال در تاریخ ${newEntry.date} (${newEntry.dayName}) تعیین شدید.`,
+              icon: './pwa-192x192.png',
+              badge: './pwa-192x192.png',
+              dir: 'rtl',
+              lang: 'fa',
+              vibrate: [200, 100, 250, 100, 300],
+              tag: `sw-sup-add-${newEntry.date}-${Date.now()}`,
+              renotify: true,
+              requireInteraction: true,
+            }
+          );
+        } else if (oldR.isOnCall && !newR.isOnCall) {
+          notifiedOnCall = true;
+          await self.registration.showNotification(
+            `تغییر سرپرست کشیک (${newEntry.dayName} ${newEntry.date})`,
+            {
+              body: `سرپرست کشیک تاریخ ${newEntry.date} (${newEntry.dayName}) به ${newEntry.onCallPerson || 'نامشخص'} تغییر یافت.`,
+              icon: './pwa-192x192.png',
+              badge: './pwa-192x192.png',
+              dir: 'rtl',
+              lang: 'fa',
+              vibrate: [200, 100, 250, 100, 300],
+              tag: `sw-sup-rem-${newEntry.date}-${Date.now()}`,
+              renotify: true,
+              requireInteraction: true,
+            }
+          );
+        }
       }
 
-      if (oldR.isNight && !newR.isNight) {
-        await self.registration.showNotification(
-          `جابجایی/حذف از شیفت شب (${newEntry.dayName} ${newEntry.date})`,
-          {
-            body: `${person} عزیز، شما از شیفت شب ${newEntry.dayName} (${newEntry.date}) برداشته شدید (جایگزین: ${newNight.join(' و ') || 'نامشخص'}).`,
-            icon: './pwa-192x192.png',
-            badge: './pwa-192x192.png',
-            dir: 'rtl',
-            lang: 'fa',
-            vibrate: [200, 100, 250, 100, 300],
-            tag: `sw-night-rem-${newEntry.date}-${Date.now()}`,
-            renotify: true,
-            requireInteraction: true,
+      // Manager / Supervisor: also notify for ALL other shift changes across the roster
+      if (receiveAll) {
+        if (!notifiedDay) {
+          const oldDay = splitParticipants(oldEntry.dayShiftPerson, oldEntry.extraDayPersons);
+          const newDay = splitParticipants(newEntry.dayShiftPerson, newEntry.extraDayPersons);
+          const removedDay = oldDay.filter((p) => !newDay.some((np) => isSamePerson(np, p)));
+          const addedDay = newDay.filter((p) => !oldDay.some((op) => isSamePerson(op, p)));
+          if (removedDay.length > 0 || addedDay.length > 0) {
+            await self.registration.showNotification(
+              `جابجایی شیفت روز (${newEntry.dayName} ${newEntry.date})`,
+              {
+                body: `تغییر در شیفت روز ${newEntry.dayName} (${newEntry.date}) — ${removedDay.join(' و ') || '---'} ⇄ ${addedDay.join(' و ') || '---'}`,
+                icon: './pwa-192x192.png',
+                badge: './pwa-192x192.png',
+                dir: 'rtl',
+                lang: 'fa',
+                vibrate: [200, 100, 250, 100, 300],
+                tag: `sw-mgr-day-${newEntry.date}-${Date.now()}`,
+                renotify: true,
+              }
+            );
           }
-        );
-      } else if (!oldR.isNight && newR.isNight) {
-        await self.registration.showNotification(
-          `ثبت شیفت شب جدید (${newEntry.dayName} ${newEntry.date})`,
-          {
-            body: `${person} عزیز، شما برای شیفت شب ${newEntry.dayName} (${newEntry.date}) ثبت شدید.`,
-            icon: './pwa-192x192.png',
-            badge: './pwa-192x192.png',
-            dir: 'rtl',
-            lang: 'fa',
-            vibrate: [200, 100, 250, 100, 300],
-            tag: `sw-night-add-${newEntry.date}-${Date.now()}`,
-            renotify: true,
-            requireInteraction: true,
-          }
-        );
-      }
+        }
 
-      if (!oldR.isOnCall && newR.isOnCall) {
-        await self.registration.showNotification(
-          `ثبت کشیک سرپرستی (${newEntry.dayName} ${newEntry.date})`,
-          {
-            body: `${person} عزیز، شما به عنوان سرپرست آنکال در تاریخ ${newEntry.date} (${newEntry.dayName}) تعیین شدید.`,
-            icon: './pwa-192x192.png',
-            badge: './pwa-192x192.png',
-            dir: 'rtl',
-            lang: 'fa',
-            vibrate: [200, 100, 250, 100, 300],
-            tag: `sw-sup-add-${newEntry.date}-${Date.now()}`,
-            renotify: true,
-            requireInteraction: true,
+        if (!notifiedNight) {
+          const oldNight = splitParticipants(oldEntry.nightShiftPerson, oldEntry.extraNightPersons);
+          const newNight = splitParticipants(newEntry.nightShiftPerson, newEntry.extraNightPersons);
+          const removedNight = oldNight.filter((p) => !newNight.some((np) => isSamePerson(np, p)));
+          const addedNight = newNight.filter((p) => !oldNight.some((op) => isSamePerson(op, p)));
+          if (removedNight.length > 0 || addedNight.length > 0) {
+            await self.registration.showNotification(
+              `جابجایی شیفت شب (${newEntry.dayName} ${newEntry.date})`,
+              {
+                body: `تغییر در شیفت شب ${newEntry.dayName} (${newEntry.date}) — ${removedNight.join(' و ') || '---'} ⇄ ${addedNight.join(' و ') || '---'}`,
+                icon: './pwa-192x192.png',
+                badge: './pwa-192x192.png',
+                dir: 'rtl',
+                lang: 'fa',
+                vibrate: [200, 100, 250, 100, 300],
+                tag: `sw-mgr-night-${newEntry.date}-${Date.now()}`,
+                renotify: true,
+              }
+            );
           }
-        );
-      } else if (oldR.isOnCall && !newR.isOnCall) {
-        await self.registration.showNotification(
-          `تغییر سرپرست کشیک (${newEntry.dayName} ${newEntry.date})`,
-          {
-            body: `سرپرست کشیک تاریخ ${newEntry.date} (${newEntry.dayName}) به ${newEntry.onCallPerson || 'نامشخص'} تغییر یافت.`,
-            icon: './pwa-192x192.png',
-            badge: './pwa-192x192.png',
-            dir: 'rtl',
-            lang: 'fa',
-            vibrate: [200, 100, 250, 100, 300],
-            tag: `sw-sup-rem-${newEntry.date}-${Date.now()}`,
-            renotify: true,
-            requireInteraction: true,
+        }
+
+        if (!notifiedOnCall) {
+          const oldSup = String(oldEntry.onCallPerson || '').trim();
+          const newSup = String(newEntry.onCallPerson || '').trim();
+          if (oldSup && newSup && !isSamePerson(oldSup, newSup)) {
+            await self.registration.showNotification(
+              `تغییر سرپرست کشیک (${newEntry.dayName} ${newEntry.date})`,
+              {
+                body: `سرپرست کشیک ${newEntry.dayName} (${newEntry.date}) از ${oldSup} به ${newSup} تغییر یافت.`,
+                icon: './pwa-192x192.png',
+                badge: './pwa-192x192.png',
+                dir: 'rtl',
+                lang: 'fa',
+                vibrate: [200, 100, 250, 100, 300],
+                tag: `sw-mgr-sup-${newEntry.date}-${Date.now()}`,
+                renotify: true,
+              }
+            );
           }
-        );
+        }
       }
     }
   } catch (e) {
@@ -339,6 +420,7 @@ self.addEventListener('message', (event) => {
     event.waitUntil(self.registration.showNotification(title, options));
   } else if (data.type === 'CONFIGURE_BG_WATCHER') {
     BG_STATE.selectedPerson = (data.selectedPerson || '').trim();
+    BG_STATE.receiveAllShiftChanges = Boolean(data.receiveAllShiftChanges);
     BG_STATE.notifyOnShiftChange = data.notifyOnShiftChange !== false;
     if (data.scheduleJson) {
       BG_STATE.lastScheduleJson = data.scheduleJson;
@@ -347,7 +429,7 @@ self.addEventListener('message', (event) => {
       clearInterval(BG_STATE.pollingTimer);
       BG_STATE.pollingTimer = null;
     }
-    if (data.backgroundActiveEnabled !== false && BG_STATE.selectedPerson) {
+    if (data.backgroundActiveEnabled !== false && (BG_STATE.selectedPerson || BG_STATE.receiveAllShiftChanges)) {
       const isStaticHost =
         typeof self !== 'undefined' &&
         self.location &&

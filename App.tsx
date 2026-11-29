@@ -2314,6 +2314,7 @@ const App: React.FC = () => {
                 currentMonthName={currentMonth.name}
                 currentYear={currentYear}
                 currentMonthCode={currentMonth.code}
+                isOwner={isOwner}
               />
 
               {/* AI Assistant Toggle for Manager */}

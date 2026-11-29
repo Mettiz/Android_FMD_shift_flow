@@ -1,4 +1,4 @@
-import { ShiftEntry, DailyProcessMap } from '../types';
+import { ShiftEntry, DailyProcessMap, Personnel } from '../types';
 import { getTodayPersianParts, getNextJalaliDate, toPersianDigits, toEnglishDigits, jalaliToGregorian } from './persianDate';
 
 export interface ShiftNotificationItem {
@@ -213,22 +213,82 @@ export function saveNotificationHistory(items: ShiftNotificationItem[]): void {
   }
 }
 
+export const MANAGER_NOTIF_OWNER_LABEL = 'مدیر سیستم';
+
+/**
+ * Checks whether the current user is logged in as Manager (مدیر) OR has selected a Supervisor (سرپرست).
+ * Managers and Supervisors receive notifications for ALL shift changes (current & future months).
+ * Regular shift workers only receive notifications for shifts they are directly involved in.
+ */
+export function isManagerOrSupervisorUser(
+  selectedPerson?: string,
+  personnelList?: Personnel[],
+  schedule?: ShiftEntry[],
+  isOwnerOverride?: boolean
+): boolean {
+  let isOwner = Boolean(isOwnerOverride);
+  if (isOwnerOverride === undefined && typeof localStorage !== 'undefined') {
+    try {
+      isOwner = localStorage.getItem('shiftflow_is_owner_authenticated') === 'true';
+    } catch {}
+  }
+  if (isOwner) return true;
+
+  const cleanPerson = (selectedPerson || '').trim();
+  if (!cleanPerson) return false;
+
+  let staff: Personnel[] = Array.isArray(personnelList) ? personnelList : [];
+  if (staff.length === 0 && typeof localStorage !== 'undefined') {
+    try {
+      const savedPersonnel = localStorage.getItem('shiftflow_personnel_v2');
+      if (savedPersonnel) {
+        const parsed = JSON.parse(savedPersonnel);
+        if (Array.isArray(parsed)) staff = parsed;
+      }
+    } catch {}
+  }
+
+  if (
+    staff.some(
+      (p) =>
+        p &&
+        Array.isArray(p.roles) &&
+        p.roles.includes('Supervisor') &&
+        isSamePersonName(p.name, cleanPerson)
+    )
+  ) {
+    return true;
+  }
+
+  if (
+    Array.isArray(schedule) &&
+    schedule.some((s) => s && s.onCallPerson && isSamePersonName(s.onCallPerson, cleanPerson))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Permanently clears notification history for the active user (or all if none selected),
  * records dismissed fingerprints so cleared alerts never return, and syncs the schedule baseline.
  */
 export function clearNotificationHistoryForPerson(
   personName: string,
-  currentSchedule?: ShiftEntry[]
+  currentSchedule?: ShiftEntry[],
+  includeManagerAlerts = false
 ): ShiftNotificationItem[] {
   const existing = loadNotificationHistory();
   const cleanPerson = (personName || '').trim();
-  const toClear = cleanPerson
-    ? existing.filter((n) => isSamePersonName(n.personName, cleanPerson))
-    : existing;
-  const remaining = cleanPerson
-    ? existing.filter((n) => !isSamePersonName(n.personName, cleanPerson))
-    : [];
+  const matchesTarget = (n: ShiftNotificationItem) => {
+    if (!cleanPerson) return true;
+    if (isSamePersonName(n.personName, cleanPerson)) return true;
+    if (includeManagerAlerts && n.personName === MANAGER_NOTIF_OWNER_LABEL) return true;
+    return false;
+  };
+  const toClear = existing.filter(matchesTarget);
+  const remaining = existing.filter((n) => !matchesTarget(n));
 
   if (toClear.length > 0) {
     dismissNotificationsPermanently(toClear);
@@ -409,16 +469,26 @@ export async function requestSystemNotificationPermission(): Promise<string> {
  */
 export async function syncBackgroundServiceWorkerState(
   settings: UserAndroidSettings,
-  schedule: ShiftEntry[]
+  schedule: ShiftEntry[],
+  options?: { receiveAllShiftChanges?: boolean; personnelList?: Personnel[]; isOwner?: boolean }
 ): Promise<void> {
   if (typeof window === 'undefined') return;
+
+  const receiveAllShiftChanges =
+    options?.receiveAllShiftChanges !== undefined
+      ? options.receiveAllShiftChanges
+      : isManagerOrSupervisorUser(settings.selectedPerson, options?.personnelList, schedule, options?.isOwner);
+
+  const shouldWatchInBg = Boolean(
+    settings.backgroundActiveEnabled && (settings.selectedPerson?.trim() || receiveAllShiftChanges)
+  );
 
   const win = window as unknown as { AndroidBridge?: NativeAndroidBridge };
   if (win.AndroidBridge && typeof win.AndroidBridge.setBackgroundActive === 'function') {
     try {
       win.AndroidBridge.setBackgroundActive(
-        Boolean(settings.backgroundActiveEnabled && settings.selectedPerson),
-        settings.selectedPerson || ''
+        shouldWatchInBg,
+        settings.selectedPerson || (receiveAllShiftChanges ? MANAGER_NOTIF_OWNER_LABEL : '')
       );
     } catch {}
   }
@@ -434,6 +504,7 @@ export async function syncBackgroundServiceWorkerState(
         target.postMessage({
           type: 'CONFIGURE_BG_WATCHER',
           selectedPerson: settings.selectedPerson,
+          receiveAllShiftChanges,
           notifyOnShiftChange: settings.notifyOnShiftChange,
           backgroundActiveEnabled: settings.backgroundActiveEnabled,
           scheduleJson: JSON.stringify(schedule || []),
@@ -738,38 +809,165 @@ export function detectScheduleChangesForPerson(
 }
 
 /**
- * Detects shift changes ONLY for the selected user (`settings.selectedPerson`) when they
- * are directly involved (assigned, removed/swapped, co-worker changed, or on-call supervisor changed).
- * Users who have not selected their name, or who are not affected by a change, receive NO notifications.
+ * Detects shift changes based on user role:
+ * - Manager (مدیر) or Supervisor (سرپرست): receives ALL shift changes across current & future months
+ *   (with personalized alerts for shifts directly involving them + overview alerts for all other staff swaps).
+ * - Regular Shift Worker: receives ONLY changes directly affecting `settings.selectedPerson`.
+ * - Unidentified Regular Visitor: receives NO notifications.
  */
 export function detectAllInvolvedScheduleChanges(
   oldSchedule: ShiftEntry[],
   newSchedule: ShiftEntry[],
-  settings: UserAndroidSettings
+  settings: UserAndroidSettings,
+  options?: { receiveAllShiftChanges?: boolean; personnelList?: Personnel[]; isOwner?: boolean }
 ): ShiftNotificationItem[] {
-  if (
-    !oldSchedule.length ||
-    !newSchedule.length ||
-    !settings.notifyOnShiftChange ||
-    !settings.selectedPerson ||
-    !settings.selectedPerson.trim()
-  ) {
+  if (!oldSchedule.length || !newSchedule.length || !settings.notifyOnShiftChange) {
     return [];
   }
 
-  return detectScheduleChangesForPerson(oldSchedule, newSchedule, settings.selectedPerson.trim(), settings);
+  const selectedPerson = (settings.selectedPerson || '').trim();
+  const receiveAll =
+    options?.receiveAllShiftChanges !== undefined
+      ? options.receiveAllShiftChanges
+      : isManagerOrSupervisorUser(selectedPerson, options?.personnelList, newSchedule, options?.isOwner);
+
+  if (!selectedPerson && !receiveAll) {
+    return [];
+  }
+
+  const personalNotifs = selectedPerson
+    ? detectScheduleChangesForPerson(oldSchedule, newSchedule, selectedPerson, settings)
+    : [];
+
+  if (!receiveAll) {
+    return personalNotifs;
+  }
+
+  // Manager / Supervisor: also include all other shift changes in current & future months
+  const coveredKeys = new Set(personalNotifs.map((n) => `${n.shiftDate}_${n.shiftKind}`));
+  const oldMap = new Map<string, ShiftEntry>();
+  for (const item of oldSchedule) {
+    oldMap.set(item.date, item);
+  }
+
+  const globalNotifs: ShiftNotificationItem[] = [];
+  const nowIso = new Date().toISOString();
+  const persianTime = getNowPersianTimeStr();
+  const currentYM = getCurrentPersianYearMonth();
+  const ownerLabel = selectedPerson || MANAGER_NOTIF_OWNER_LABEL;
+
+  for (const newEntry of newSchedule) {
+    const entryYM = extractYearMonthFromJalaliDate(newEntry.date);
+    if (entryYM && entryYM < currentYM) continue;
+
+    const oldEntry = oldMap.get(newEntry.date);
+    if (!oldEntry) continue;
+
+    const dateFa = toPersianDigits(newEntry.date);
+
+    // 1. Day Shift Changes
+    if (!coveredKeys.has(`${newEntry.date}_Day`)) {
+      const oldDay = getDayParticipants(oldEntry);
+      const newDay = getDayParticipants(newEntry);
+      const removedDay = oldDay.filter((p) => !newDay.some((np) => isSamePersonName(np, p)));
+      const addedDay = newDay.filter((p) => !oldDay.some((op) => isSamePersonName(op, p)));
+
+      if (removedDay.length > 0 || addedDay.length > 0) {
+        const parts: string[] = [];
+        if (removedDay.length > 0 && addedDay.length > 0) {
+          parts.push(`${removedDay.join(' و ')} (برداشته شد) ⇄ ${addedDay.join(' و ')} (جایگزین شد)`);
+        } else if (addedDay.length > 0) {
+          parts.push(`${addedDay.join(' و ')} به شیفت روز اضافه شد`);
+        } else if (removedDay.length > 0) {
+          parts.push(`${removedDay.join(' و ')} از شیفت روز حذف شد`);
+        }
+
+        globalNotifs.push({
+          id: `mgr-day-${newEntry.date}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: nowIso,
+          persianTime,
+          personName: ownerLabel,
+          type: addedDay.length > 0 ? 'swap_added' : 'swap_removed',
+          title: `جابجایی شیفت روز (${newEntry.dayName} ${dateFa})`,
+          message: `تغییر در شیفت روز ${newEntry.dayName} مورخ ${dateFa} — ${parts.join(' | ')}`,
+          shiftDate: newEntry.date,
+          shiftDayName: newEntry.dayName,
+          shiftKind: 'Day',
+          read: false,
+        });
+      }
+    }
+
+    // 2. Night Shift Changes
+    if (!coveredKeys.has(`${newEntry.date}_Night`)) {
+      const oldNight = getNightParticipants(oldEntry);
+      const newNight = getNightParticipants(newEntry);
+      const removedNight = oldNight.filter((p) => !newNight.some((np) => isSamePersonName(np, p)));
+      const addedNight = newNight.filter((p) => !oldNight.some((op) => isSamePersonName(op, p)));
+
+      if (removedNight.length > 0 || addedNight.length > 0) {
+        const parts: string[] = [];
+        if (removedNight.length > 0 && addedNight.length > 0) {
+          parts.push(`${removedNight.join(' و ')} (برداشته شد) ⇄ ${addedNight.join(' و ')} (جایگزین شد)`);
+        } else if (addedNight.length > 0) {
+          parts.push(`${addedNight.join(' و ')} به شیفت شب اضافه شد`);
+        } else if (removedNight.length > 0) {
+          parts.push(`${removedNight.join(' و ')} از شیفت شب حذف شد`);
+        }
+
+        globalNotifs.push({
+          id: `mgr-night-${newEntry.date}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: nowIso,
+          persianTime,
+          personName: ownerLabel,
+          type: addedNight.length > 0 ? 'swap_added' : 'swap_removed',
+          title: `جابجایی شیفت شب (${newEntry.dayName} ${dateFa})`,
+          message: `تغییر در شیفت شب ${newEntry.dayName} مورخ ${dateFa} — ${parts.join(' | ')}`,
+          shiftDate: newEntry.date,
+          shiftDayName: newEntry.dayName,
+          shiftKind: 'Night',
+          read: false,
+        });
+      }
+    }
+
+    // 3. Supervisor On-Call Changes
+    if (!coveredKeys.has(`${newEntry.date}_OnCall`)) {
+      const oldSup = (oldEntry.onCallPerson || '').trim();
+      const newSup = (newEntry.onCallPerson || '').trim();
+      if (oldSup && newSup && !isSamePersonName(oldSup, newSup)) {
+        globalNotifs.push({
+          id: `mgr-sup-${newEntry.date}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: nowIso,
+          persianTime,
+          personName: ownerLabel,
+          type: 'swap_added',
+          title: `تغییر سرپرست کشیک (${newEntry.dayName} ${dateFa})`,
+          message: `سرپرست کشیک ${newEntry.dayName} مورخ ${dateFa} از ${oldSup} به ${newSup} تغییر یافت.`,
+          shiftDate: newEntry.date,
+          shiftDayName: newEntry.dayName,
+          shiftKind: 'OnCall',
+          read: false,
+        });
+      }
+    }
+  }
+
+  return [...personalNotifs, ...globalNotifs];
 }
 
 const recentDispatchFingerprints = new Map<string, number>();
 
 /**
- * Directly evaluates and dispatches OS + In-App notifications ONLY if the user has selected
- * their own name AND their own shifts were modified/swapped.
- * Includes a 3.5-second deduplication window so rapid state updates never duplicate alerts.
+ * Directly evaluates and dispatches OS + In-App notifications:
+ * - Manager (مدیر) & Supervisor (سرپرست): notified for ALL shift changes.
+ * - Regular Shift Workers: notified ONLY when their own name is selected and directly involved.
+ * Includes a 3.5-second deduplication window and permanent dismissed-key filtering.
  */
 export function dispatchScheduleChangeNotifications(
   oldSchedule: ShiftEntry[] | null | undefined,
-  newSchedule: ShiftEntry[] | null | undefined
+  newSchedule: ShiftEntry[] | null | undefined,
+  options?: { personnelList?: Personnel[]; isOwner?: boolean }
 ): ShiftNotificationItem[] {
   if (!oldSchedule || !newSchedule || oldSchedule.length === 0 || newSchedule.length === 0) {
     return [];
@@ -777,11 +975,11 @@ export function dispatchScheduleChangeNotifications(
   if (oldSchedule === newSchedule) return [];
 
   const settings = loadUserAndroidSettings();
-  if (!settings.selectedPerson || !settings.selectedPerson.trim() || !settings.notifyOnShiftChange) {
+  if (!settings.notifyOnShiftChange) {
     return [];
   }
 
-  const detected = detectScheduleChangesForPerson(oldSchedule, newSchedule, settings.selectedPerson.trim(), settings);
+  const detected = detectAllInvolvedScheduleChanges(oldSchedule, newSchedule, settings, options);
   if (detected.length === 0) return [];
 
   const nowMs = Date.now();

@@ -51,6 +51,8 @@ import {
   saveNotificationHistory,
   clearNotificationHistoryForPerson,
   isNotificationDismissed,
+  isManagerOrSupervisorUser,
+  MANAGER_NOTIF_OWNER_LABEL,
   USER_LAST_SCHEDULE_SNAPSHOT_KEY,
   USER_LAST_DAILY_REMINDER_KEY,
   detectScheduleChangesForPerson,
@@ -387,6 +389,7 @@ interface UserSettingsButtonProps {
   currentMonthName?: string;
   currentYear?: number;
   currentMonthCode?: string;
+  isOwner?: boolean;
 }
 
 export const UserSettingsButton: React.FC<UserSettingsButtonProps> = ({
@@ -396,6 +399,7 @@ export const UserSettingsButton: React.FC<UserSettingsButtonProps> = ({
   currentMonthName = 'آبان',
   currentYear = 1405,
   currentMonthCode = '08',
+  isOwner = false,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'profile' | 'notifications' | 'android'>('profile');
@@ -468,10 +472,19 @@ export const UserSettingsButton: React.FC<UserSettingsButtonProps> = ({
     });
   };
 
-  // Sync Service Worker & Native Android Background Watcher whenever settings or schedule changes
+  const isAllChangesRecipient = useMemo(
+    () => isManagerOrSupervisorUser(settings.selectedPerson, personnelList, schedule, isOwner),
+    [settings.selectedPerson, personnelList, schedule, isOwner]
+  );
+
+  // Sync Service Worker & Native Android Background Watcher whenever settings, role, or schedule changes
   useEffect(() => {
-    syncBackgroundServiceWorkerState(settings, schedule);
-  }, [settings, schedule]);
+    syncBackgroundServiceWorkerState(settings, schedule, {
+      receiveAllShiftChanges: isAllChangesRecipient,
+      personnelList,
+      isOwner,
+    });
+  }, [settings, schedule, isAllChangesRecipient, personnelList, isOwner]);
 
   // Apply High Readability / Large Font Mode on document root if enabled
   useEffect(() => {
@@ -679,11 +692,24 @@ export const UserSettingsButton: React.FC<UserSettingsButtonProps> = ({
     dailyProcesses,
   ]);
 
-  // Filter notifications strictly for currently selected person (none if user hasn't selected their name)
+  // Filter notifications:
+  // - Manager (مدیر) or Supervisor (سرپرست): sees personal alerts + all shift-change alerts
+  // - Regular shift worker: strictly sees only their own personal alerts (none if no name selected)
   const userNotifications = useMemo(() => {
-    if (!settings.selectedPerson || !settings.selectedPerson.trim()) return [];
-    return notifHistory.filter((n) => isSamePersonName(n.personName, settings.selectedPerson));
-  }, [notifHistory, settings.selectedPerson]);
+    const cleanPerson = (settings.selectedPerson || '').trim();
+    if (isAllChangesRecipient) {
+      if (!cleanPerson) {
+        return notifHistory.filter((n) => n.personName === MANAGER_NOTIF_OWNER_LABEL);
+      }
+      return notifHistory.filter(
+        (n) =>
+          isSamePersonName(n.personName, cleanPerson) ||
+          n.personName === MANAGER_NOTIF_OWNER_LABEL
+      );
+    }
+    if (!cleanPerson) return [];
+    return notifHistory.filter((n) => isSamePersonName(n.personName, cleanPerson));
+  }, [notifHistory, settings.selectedPerson, isAllChangesRecipient]);
 
   const unreadCount = useMemo(
     () => userNotifications.filter((n) => !n.read).length,
@@ -691,10 +717,12 @@ export const UserSettingsButton: React.FC<UserSettingsButtonProps> = ({
   );
 
   const handleMarkAllRead = () => {
-    if (!settings.selectedPerson) return;
+    const cleanPerson = (settings.selectedPerson || '').trim();
+    if (!cleanPerson && !isAllChangesRecipient) return;
     setNotifHistory((prev) => {
       const updated = prev.map((n) =>
-        isSamePersonName(n.personName, settings.selectedPerson)
+        (cleanPerson && isSamePersonName(n.personName, cleanPerson)) ||
+        (isAllChangesRecipient && n.personName === MANAGER_NOTIF_OWNER_LABEL)
           ? { ...n, read: true }
           : n
       );
@@ -704,7 +732,11 @@ export const UserSettingsButton: React.FC<UserSettingsButtonProps> = ({
   };
 
   const handleClearNotifications = () => {
-    const updated = clearNotificationHistoryForPerson(settings.selectedPerson, schedule);
+    const updated = clearNotificationHistoryForPerson(
+      settings.selectedPerson,
+      schedule,
+      isAllChangesRecipient
+    );
     setNotifHistory(updated);
     setLiveBannerNotif(null);
     if (schedule && schedule.length > 0) {
@@ -713,7 +745,11 @@ export const UserSettingsButton: React.FC<UserSettingsButtonProps> = ({
         extraDayPersons: s.extraDayPersons ? [...s.extraDayPersons] : undefined,
         extraNightPersons: s.extraNightPersons ? [...s.extraNightPersons] : undefined,
       }));
-      syncBackgroundServiceWorkerState(settings, schedule);
+      syncBackgroundServiceWorkerState(settings, schedule, {
+        receiveAllShiftChanges: isAllChangesRecipient,
+        personnelList,
+        isOwner,
+      });
     }
     showToast('تاریخچه اعلان‌ها به طور کامل پاک شد و موارد قبلی مجدد نمایش داده نمی‌شوند.');
   };
