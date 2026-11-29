@@ -49,10 +49,11 @@ import {
   saveUserAndroidSettings,
   loadNotificationHistory,
   saveNotificationHistory,
+  clearNotificationHistoryForPerson,
+  isNotificationDismissed,
   USER_LAST_SCHEDULE_SNAPSHOT_KEY,
   USER_LAST_DAILY_REMINDER_KEY,
   detectScheduleChangesForPerson,
-  detectAllInvolvedScheduleChanges,
   dispatchScheduleChangeNotifications,
   isSamePersonName,
   buildDailyShiftReminder,
@@ -647,8 +648,12 @@ export const UserSettingsButton: React.FC<UserSettingsButtonProps> = ({
     try {
       const lastSentKey = localStorage.getItem(USER_LAST_DAILY_REMINDER_KEY);
       if (lastSentKey !== reminderKey) {
-        localStorage.setItem(USER_LAST_DAILY_REMINDER_KEY, reminderKey);
         const notif = summary.notification;
+        if (isNotificationDismissed(notif)) {
+          localStorage.setItem(USER_LAST_DAILY_REMINDER_KEY, reminderKey);
+          return;
+        }
+        localStorage.setItem(USER_LAST_DAILY_REMINDER_KEY, reminderKey);
         setNotifHistory((prev) => {
           const exists = prev.some(
             (n) => n.type === 'tomorrow_reminder' && n.shiftDate === notif.shiftDate && n.personName === notif.personName
@@ -674,15 +679,10 @@ export const UserSettingsButton: React.FC<UserSettingsButtonProps> = ({
     dailyProcesses,
   ]);
 
-  // Filter notifications for currently selected person (plus general involved-people alerts)
+  // Filter notifications strictly for currently selected person (none if user hasn't selected their name)
   const userNotifications = useMemo(() => {
-    if (!settings.selectedPerson) return notifHistory;
-    return notifHistory.filter(
-      (n) =>
-        isSamePersonName(n.personName, settings.selectedPerson) ||
-        n.personName === 'همه افراد درگیر' ||
-        n.message.includes(settings.selectedPerson)
-    );
+    if (!settings.selectedPerson || !settings.selectedPerson.trim()) return [];
+    return notifHistory.filter((n) => isSamePersonName(n.personName, settings.selectedPerson));
   }, [notifHistory, settings.selectedPerson]);
 
   const unreadCount = useMemo(
@@ -691,12 +691,10 @@ export const UserSettingsButton: React.FC<UserSettingsButtonProps> = ({
   );
 
   const handleMarkAllRead = () => {
+    if (!settings.selectedPerson) return;
     setNotifHistory((prev) => {
       const updated = prev.map((n) =>
-        !settings.selectedPerson ||
-        isSamePersonName(n.personName, settings.selectedPerson) ||
-        n.personName === 'همه افراد درگیر' ||
-        n.message.includes(settings.selectedPerson)
+        isSamePersonName(n.personName, settings.selectedPerson)
           ? { ...n, read: true }
           : n
       );
@@ -706,18 +704,18 @@ export const UserSettingsButton: React.FC<UserSettingsButtonProps> = ({
   };
 
   const handleClearNotifications = () => {
-    setNotifHistory((prev) => {
-      const updated = settings.selectedPerson
-        ? prev.filter(
-            (n) =>
-              !isSamePersonName(n.personName, settings.selectedPerson) &&
-              n.personName !== 'همه افراد درگیر'
-          )
-        : [];
-      saveNotificationHistory(updated);
-      return updated;
-    });
-    showToast('تاریخچه اعلان‌ها پاک شد.');
+    const updated = clearNotificationHistoryForPerson(settings.selectedPerson, schedule);
+    setNotifHistory(updated);
+    setLiveBannerNotif(null);
+    if (schedule && schedule.length > 0) {
+      prevScheduleRef.current = schedule.map((s) => ({
+        ...s,
+        extraDayPersons: s.extraDayPersons ? [...s.extraDayPersons] : undefined,
+        extraNightPersons: s.extraNightPersons ? [...s.extraNightPersons] : undefined,
+      }));
+      syncBackgroundServiceWorkerState(settings, schedule);
+    }
+    showToast('تاریخچه اعلان‌ها به طور کامل پاک شد و موارد قبلی مجدد نمایش داده نمی‌شوند.');
   };
 
   const handleEnablePhoneOSNotifications = async () => {

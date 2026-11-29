@@ -1,5 +1,5 @@
 import { ShiftEntry, DailyProcessMap } from '../types';
-import { getTodayPersianParts, getNextJalaliDate, toPersianDigits, jalaliToGregorian } from './persianDate';
+import { getTodayPersianParts, getNextJalaliDate, toPersianDigits, toEnglishDigits, jalaliToGregorian } from './persianDate';
 
 export interface ShiftNotificationItem {
   id: string;
@@ -47,8 +47,117 @@ export const DEFAULT_USER_ANDROID_SETTINGS: UserAndroidSettings = {
 
 export const USER_SETTINGS_STORAGE_KEY = 'shiftflow_user_android_settings_v1';
 export const USER_NOTIF_HISTORY_KEY = 'shiftflow_user_notif_history_v1';
+export const USER_NOTIF_LAST_MONTH_KEY = 'shiftflow_user_notif_last_month_v1';
+export const USER_DISMISSED_NOTIF_KEYS_KEY = 'shiftflow_user_dismissed_notifs_v1';
 export const USER_LAST_SCHEDULE_SNAPSHOT_KEY = 'shiftflow_user_last_sched_snapshot_v1';
 export const USER_LAST_DAILY_REMINDER_KEY = 'shiftflow_user_last_daily_reminder_v1';
+
+/**
+ * Returns current Iranian (Jalali) year/month key in normalized YYYY/MM format (e.g. "1405/09")
+ */
+export function getCurrentPersianYearMonth(date: Date = new Date()): string {
+  const { year, month } = getTodayPersianParts(date);
+  return `${year}/${month}`;
+}
+
+/**
+ * Extracts normalized YYYY/MM from a Jalali date string (supports ASCII and Persian digits)
+ */
+export function extractYearMonthFromJalaliDate(jalaliDate: string | null | undefined): string | null {
+  if (!jalaliDate) return null;
+  const clean = toEnglishDigits(jalaliDate).trim();
+  const parts = clean.split('/');
+  if (parts.length < 2) return null;
+  const y = parseInt(parts[0], 10);
+  const m = parseInt(parts[1], 10);
+  if (!y || !m || m < 1 || m > 12) return null;
+  return `${String(y).padStart(4, '0')}/${String(m).padStart(2, '0')}`;
+}
+
+/**
+ * Deterministic fingerprint for a notification so cleared items never reappear in the same browser/app
+ */
+export function getNotificationFingerprint(
+  item: Pick<ShiftNotificationItem, 'personName' | 'shiftDate' | 'shiftKind' | 'type' | 'message'>
+): string {
+  const personKey = normalizePersonNameKey(item.personName || '');
+  const dateKey = toEnglishDigits(item.shiftDate || '').trim();
+  return `${personKey}|${dateKey}|${item.shiftKind}|${item.type}|${(item.message || '').trim()}`;
+}
+
+/**
+ * Automatically wipes notification history and old dismissed keys when a new Persian month starts
+ */
+export function pruneMonthlyNotificationsIfNeeded(now: Date = new Date()): string {
+  const currentYM = getCurrentPersianYearMonth(now);
+  if (typeof localStorage === 'undefined') return currentYM;
+  try {
+    const storedYM = localStorage.getItem(USER_NOTIF_LAST_MONTH_KEY);
+    if (storedYM && storedYM !== currentYM) {
+      // Previous Persian month ended -> clear previous month's notification history cleanly
+      localStorage.setItem(USER_NOTIF_HISTORY_KEY, JSON.stringify([]));
+      localStorage.removeItem(USER_DISMISSED_NOTIF_KEYS_KEY);
+    }
+    if (storedYM !== currentYM) {
+      localStorage.setItem(USER_NOTIF_LAST_MONTH_KEY, currentYM);
+    }
+  } catch {}
+  return currentYM;
+}
+
+export function loadDismissedNotificationKeys(): Set<string> {
+  pruneMonthlyNotificationsIfNeeded();
+  if (typeof localStorage === 'undefined') return new Set();
+  try {
+    const raw = localStorage.getItem(USER_DISMISSED_NOTIF_KEYS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((k) => typeof k === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+export function dismissNotificationsPermanently(items: ShiftNotificationItem[]): void {
+  if (typeof localStorage === 'undefined' || !items.length) return;
+  try {
+    const existing = loadDismissedNotificationKeys();
+    for (const item of items) {
+      existing.add(getNotificationFingerprint(item));
+      if (item.type === 'tomorrow_reminder' || item.type === 'today_reminder') {
+        existing.add(`${normalizePersonNameKey(item.personName)}|${toEnglishDigits(item.shiftDate)}|${item.type}`);
+      }
+    }
+    const capped = Array.from(existing).slice(-500);
+    localStorage.setItem(USER_DISMISSED_NOTIF_KEYS_KEY, JSON.stringify(capped));
+  } catch {}
+}
+
+export function isNotificationDismissed(item: ShiftNotificationItem): boolean {
+  const dismissed = loadDismissedNotificationKeys();
+  if (dismissed.size === 0) return false;
+  if (dismissed.has(getNotificationFingerprint(item))) return true;
+  if (item.type === 'tomorrow_reminder' || item.type === 'today_reminder') {
+    const remKey = `${normalizePersonNameKey(item.personName)}|${toEnglishDigits(item.shiftDate)}|${item.type}`;
+    if (dismissed.has(remKey)) return true;
+  }
+  return false;
+}
+
+export function isNotificationFromPreviousMonth(item: ShiftNotificationItem, currentYM: string): boolean {
+  const shiftYM = extractYearMonthFromJalaliDate(item.shiftDate);
+  if (shiftYM && shiftYM < currentYM) {
+    return true;
+  }
+  if (item.timestamp) {
+    const tsDate = new Date(item.timestamp);
+    if (!isNaN(tsDate.getTime())) {
+      const tsYM = getCurrentPersianYearMonth(tsDate);
+      if (tsYM < currentYM) return true;
+    }
+  }
+  return false;
+}
 
 export function loadUserAndroidSettings(): UserAndroidSettings {
   try {
@@ -69,22 +178,70 @@ export function saveUserAndroidSettings(settings: UserAndroidSettings): void {
 }
 
 export function loadNotificationHistory(): ShiftNotificationItem[] {
+  const currentYM = pruneMonthlyNotificationsIfNeeded();
   try {
     const raw = localStorage.getItem(USER_NOTIF_HISTORY_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    const dismissed = loadDismissedNotificationKeys();
+    const cleaned = parsed.filter((item: ShiftNotificationItem) => {
+      if (!item || typeof item !== 'object') return false;
+      if (isNotificationFromPreviousMonth(item, currentYM)) return false;
+      if (dismissed.has(getNotificationFingerprint(item))) return false;
+      return true;
+    });
+    if (cleaned.length !== parsed.length) {
+      localStorage.setItem(USER_NOTIF_HISTORY_KEY, JSON.stringify(cleaned.slice(0, 60)));
+    }
+    return cleaned;
   } catch {
     return [];
   }
 }
 
 export function saveNotificationHistory(items: ShiftNotificationItem[]): void {
+  const currentYM = pruneMonthlyNotificationsIfNeeded();
   try {
-    localStorage.setItem(USER_NOTIF_HISTORY_KEY, JSON.stringify(items.slice(0, 60)));
+    const dismissed = loadDismissedNotificationKeys();
+    const cleaned = items
+      .filter((item) => item && !isNotificationFromPreviousMonth(item, currentYM) && !dismissed.has(getNotificationFingerprint(item)))
+      .slice(0, 60);
+    localStorage.setItem(USER_NOTIF_HISTORY_KEY, JSON.stringify(cleaned));
   } catch (e) {
     console.error('Failed to save notification history:', e);
   }
+}
+
+/**
+ * Permanently clears notification history for the active user (or all if none selected),
+ * records dismissed fingerprints so cleared alerts never return, and syncs the schedule baseline.
+ */
+export function clearNotificationHistoryForPerson(
+  personName: string,
+  currentSchedule?: ShiftEntry[]
+): ShiftNotificationItem[] {
+  const existing = loadNotificationHistory();
+  const cleanPerson = (personName || '').trim();
+  const toClear = cleanPerson
+    ? existing.filter((n) => isSamePersonName(n.personName, cleanPerson))
+    : existing;
+  const remaining = cleanPerson
+    ? existing.filter((n) => !isSamePersonName(n.personName, cleanPerson))
+    : [];
+
+  if (toClear.length > 0) {
+    dismissNotificationsPermanently(toClear);
+  }
+  saveNotificationHistory(remaining);
+
+  if (currentSchedule && currentSchedule.length > 0 && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(USER_LAST_SCHEDULE_SNAPSHOT_KEY, JSON.stringify(currentSchedule));
+    } catch {}
+  }
+
+  return remaining;
 }
 
 /**
@@ -395,8 +552,13 @@ export function detectScheduleChangesForPerson(
   const notifications: ShiftNotificationItem[] = [];
   const nowIso = new Date().toISOString();
   const persianTime = getNowPersianTimeStr();
+  const currentYM = getCurrentPersianYearMonth();
 
   for (const newEntry of newSchedule) {
+    const entryYM = extractYearMonthFromJalaliDate(newEntry.date);
+    // Ignore historical shifts from previous Persian months
+    if (entryYM && entryYM < currentYM) continue;
+
     const oldEntry = oldMap.get(newEntry.date);
     if (!oldEntry) continue;
 
@@ -576,136 +738,33 @@ export function detectScheduleChangesForPerson(
 }
 
 /**
- * Detects shift changes both for `settings.selectedPerson` (personalized) AND for all
- * involved personnel (`افراد درگیر`) whenever a shift swap/modification occurs.
- * Guarantees immediate OS + in-app notification on both the device performing the swap
- * and all synced devices.
+ * Detects shift changes ONLY for the selected user (`settings.selectedPerson`) when they
+ * are directly involved (assigned, removed/swapped, co-worker changed, or on-call supervisor changed).
+ * Users who have not selected their name, or who are not affected by a change, receive NO notifications.
  */
 export function detectAllInvolvedScheduleChanges(
   oldSchedule: ShiftEntry[],
   newSchedule: ShiftEntry[],
   settings: UserAndroidSettings
 ): ShiftNotificationItem[] {
-  if (!oldSchedule.length || !newSchedule.length || !settings.notifyOnShiftChange) return [];
-
-  const personalNotifs = settings.selectedPerson
-    ? detectScheduleChangesForPerson(oldSchedule, newSchedule, settings.selectedPerson, settings)
-    : [];
-
-  const coveredKeys = new Set(personalNotifs.map((n) => `${n.shiftDate}_${n.shiftKind}`));
-
-  const oldMap = new Map<string, ShiftEntry>();
-  for (const item of oldSchedule) {
-    oldMap.set(item.date, item);
+  if (
+    !oldSchedule.length ||
+    !newSchedule.length ||
+    !settings.notifyOnShiftChange ||
+    !settings.selectedPerson ||
+    !settings.selectedPerson.trim()
+  ) {
+    return [];
   }
 
-  const involvedNotifs: ShiftNotificationItem[] = [];
-  const nowIso = new Date().toISOString();
-  const persianTime = getNowPersianTimeStr();
-  const ownerLabel = settings.selectedPerson || 'همه افراد درگیر';
-
-  for (const newEntry of newSchedule) {
-    const oldEntry = oldMap.get(newEntry.date);
-    if (!oldEntry) continue;
-
-    const dateFa = toPersianDigits(newEntry.date);
-
-    // 1. Check Day Shift Changes for Involved People
-    if (!coveredKeys.has(`${newEntry.date}_Day`)) {
-      const oldDay = getDayParticipants(oldEntry);
-      const newDay = getDayParticipants(newEntry);
-      const removedDay = oldDay.filter((p) => !newDay.some((np) => isSamePersonName(np, p)));
-      const addedDay = newDay.filter((p) => !oldDay.some((op) => isSamePersonName(op, p)));
-
-      if (removedDay.length > 0 || addedDay.length > 0) {
-        const involvedParts: string[] = [];
-        if (removedDay.length > 0 && addedDay.length > 0) {
-          involvedParts.push(`${removedDay.join(' و ')} (برداشته شد) ⇄ ${addedDay.join(' و ')} (جایگزین شد)`);
-        } else if (addedDay.length > 0) {
-          involvedParts.push(`${addedDay.join(' و ')} به شیفت روز اضافه شد`);
-        } else if (removedDay.length > 0) {
-          involvedParts.push(`${removedDay.join(' و ')} از شیفت روز حذف شد`);
-        }
-
-        involvedNotifs.push({
-          id: `inv-day-${newEntry.date}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          timestamp: nowIso,
-          persianTime,
-          personName: ownerLabel,
-          type: addedDay.length > 0 ? 'swap_added' : 'swap_removed',
-          title: `جابجایی شیفت روز (${newEntry.dayName} ${dateFa})`,
-          message: `تغییر در شیفت روز ${newEntry.dayName} مورخ ${dateFa} — افراد درگیر: ${involvedParts.join(' | ')}`,
-          shiftDate: newEntry.date,
-          shiftDayName: newEntry.dayName,
-          shiftKind: 'Day',
-          read: false,
-        });
-      }
-    }
-
-    // 2. Check Night Shift Changes for Involved People
-    if (!coveredKeys.has(`${newEntry.date}_Night`)) {
-      const oldNight = getNightParticipants(oldEntry);
-      const newNight = getNightParticipants(newEntry);
-      const removedNight = oldNight.filter((p) => !newNight.some((np) => isSamePersonName(np, p)));
-      const addedNight = newNight.filter((p) => !oldNight.some((op) => isSamePersonName(op, p)));
-
-      if (removedNight.length > 0 || addedNight.length > 0) {
-        const involvedParts: string[] = [];
-        if (removedNight.length > 0 && addedNight.length > 0) {
-          involvedParts.push(`${removedNight.join(' و ')} (برداشته شد) ⇄ ${addedNight.join(' و ')} (جایگزین شد)`);
-        } else if (addedNight.length > 0) {
-          involvedParts.push(`${addedNight.join(' و ')} به شیفت شب اضافه شد`);
-        } else if (removedNight.length > 0) {
-          involvedParts.push(`${removedNight.join(' و ')} از شیفت شب حذف شد`);
-        }
-
-        involvedNotifs.push({
-          id: `inv-night-${newEntry.date}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          timestamp: nowIso,
-          persianTime,
-          personName: ownerLabel,
-          type: addedNight.length > 0 ? 'swap_added' : 'swap_removed',
-          title: `جابجایی شیفت شب (${newEntry.dayName} ${dateFa})`,
-          message: `تغییر در شیفت شب ${newEntry.dayName} مورخ ${dateFa} — افراد درگیر: ${involvedParts.join(' | ')}`,
-          shiftDate: newEntry.date,
-          shiftDayName: newEntry.dayName,
-          shiftKind: 'Night',
-          read: false,
-        });
-      }
-    }
-
-    // 3. Check On-Call Supervisor Changes
-    if (!coveredKeys.has(`${newEntry.date}_OnCall`)) {
-      const oldSup = (oldEntry.onCallPerson || '').trim();
-      const newSup = (newEntry.onCallPerson || '').trim();
-      if (oldSup && newSup && !isSamePersonName(oldSup, newSup)) {
-        involvedNotifs.push({
-          id: `inv-sup-${newEntry.date}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          timestamp: nowIso,
-          persianTime,
-          personName: ownerLabel,
-          type: 'swap_added',
-          title: `تغییر سرپرست کشیک (${newEntry.dayName} ${dateFa})`,
-          message: `سرپرست کشیک ${newEntry.dayName} مورخ ${dateFa} از ${oldSup} به ${newSup} تغییر یافت.`,
-          shiftDate: newEntry.date,
-          shiftDayName: newEntry.dayName,
-          shiftKind: 'OnCall',
-          read: false,
-        });
-      }
-    }
-  }
-
-  return [...personalNotifs, ...involvedNotifs];
+  return detectScheduleChangesForPerson(oldSchedule, newSchedule, settings.selectedPerson.trim(), settings);
 }
 
 const recentDispatchFingerprints = new Map<string, number>();
 
 /**
- * Directly evaluates and dispatches OS + In-App notifications whenever shifts are swapped/edited
- * (either locally in Dashboard/Settings or via Cloud Sync).
+ * Directly evaluates and dispatches OS + In-App notifications ONLY if the user has selected
+ * their own name AND their own shifts were modified/swapped.
  * Includes a 3.5-second deduplication window so rapid state updates never duplicate alerts.
  */
 export function dispatchScheduleChangeNotifications(
@@ -718,7 +777,11 @@ export function dispatchScheduleChangeNotifications(
   if (oldSchedule === newSchedule) return [];
 
   const settings = loadUserAndroidSettings();
-  const detected = detectAllInvolvedScheduleChanges(oldSchedule, newSchedule, settings);
+  if (!settings.selectedPerson || !settings.selectedPerson.trim() || !settings.notifyOnShiftChange) {
+    return [];
+  }
+
+  const detected = detectScheduleChangesForPerson(oldSchedule, newSchedule, settings.selectedPerson.trim(), settings);
   if (detected.length === 0) return [];
 
   const nowMs = Date.now();
@@ -729,7 +792,15 @@ export function dispatchScheduleChangeNotifications(
     }
   }
 
+  const currentHistory = loadNotificationHistory();
+  const existingHistoryFps = new Set(currentHistory.map((item) => getNotificationFingerprint(item)));
+  const dismissedKeys = loadDismissedNotificationKeys();
+
   const freshItems = detected.filter((item) => {
+    const permanentFp = getNotificationFingerprint(item);
+    if (dismissedKeys.has(permanentFp) || existingHistoryFps.has(permanentFp)) {
+      return false;
+    }
     const fp = `${item.shiftDate}_${item.shiftKind}_${item.type}_${item.message}`;
     if (recentDispatchFingerprints.has(fp)) {
       return false;
@@ -741,7 +812,6 @@ export function dispatchScheduleChangeNotifications(
   if (freshItems.length === 0) return [];
 
   // 1. Persist to notification history in localStorage
-  const currentHistory = loadNotificationHistory();
   const updatedHistory = [...freshItems, ...currentHistory].slice(0, 60);
   saveNotificationHistory(updatedHistory);
 

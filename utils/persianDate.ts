@@ -111,6 +111,48 @@ export function getTodayPersianDateStr(date: Date = new Date()): string {
 }
 
 /**
+ * Returns exact hour (0-23) in Asia/Tehran timezone (pure mathematical UTC+03:30, zero Intl "24" quirks)
+ */
+export function getTehranHour(date: Date = new Date()): number {
+  const safeDate = date instanceof Date && !isNaN(date.getTime()) ? date : new Date();
+  const tehran = new Date(safeDate.getTime() + TEHRAN_OFFSET_MS);
+  return tehran.getUTCHours();
+}
+
+/**
+ * Computes the active operational shift day (08:00 to 08:00 next morning) in Asia/Tehran timezone.
+ * Between 00:00 and 07:59, the previous day's Night Shift (19:00-08:00) is still on duty until 08:00 handover.
+ */
+export function getOperationalShiftInfo(
+  date: Date = new Date(),
+  handoverHour: number = 8,
+  nightStartHour: number = 19
+): {
+  calendarDate: string;
+  operationalDate: string;
+  activeShift: 'DAY' | 'NIGHT';
+  isOvernightCarryover: boolean;
+  tehranHour: number;
+} {
+  const calendarDate = getTodayPersianDateStr(date);
+  const tehranHour = getTehranHour(date);
+  const isOvernightCarryover = tehranHour < handoverHour;
+  const operationalDate = isOvernightCarryover
+    ? getNextJalaliDate(calendarDate, -1)
+    : calendarDate;
+  const activeShift: 'DAY' | 'NIGHT' =
+    isOvernightCarryover || tehranHour >= nightStartHour ? 'NIGHT' : 'DAY';
+
+  return {
+    calendarDate,
+    operationalDate,
+    activeShift,
+    isOvernightCarryover,
+    tehranHour,
+  };
+}
+
+/**
  * Returns current time in Asia/Tehran timezone formatted as Persian digits: HH:MM
  */
 export function getTodayPersianTimeStr(date: Date = new Date()): string {

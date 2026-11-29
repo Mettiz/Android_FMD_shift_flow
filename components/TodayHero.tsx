@@ -11,25 +11,9 @@ import {
   getTodayGregorianDateStr,
   getTodayPersianTimeStr, 
   getTodayPersianWeekday, 
+  getOperationalShiftInfo,
   toPersianDigits 
 } from '../utils/persianDate';
-
-const getCurrentShiftByTehranHour = (): 'DAY' | 'NIGHT' => {
-  try {
-    const hourStr = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Asia/Tehran',
-      hour: '2-digit',
-      hour12: false,
-    }).format(new Date());
-    const hour = Number.parseInt(hourStr, 10);
-    if (!Number.isNaN(hour) && (hour >= 19 || hour < 8)) {
-      return 'NIGHT';
-    }
-  } catch {
-    // fallback to DAY
-  }
-  return 'DAY';
-};
 
 interface TodayHeroProps {
   schedule: ShiftEntry[];
@@ -49,22 +33,29 @@ export const TodayHero: React.FC<TodayHeroProps> = ({
   const [currentTimeStr, setCurrentTimeStr] = useState<string>('');
   const [currentWeekdayStr, setCurrentWeekdayStr] = useState<string>('');
   const [todayEntry, setTodayEntry] = useState<ShiftEntry | undefined>(undefined);
-  const [liveShiftNow, setLiveShiftNow] = useState<'DAY' | 'NIGHT'>(getCurrentShiftByTehranHour);
+  const [upcomingMorningEntry, setUpcomingMorningEntry] = useState<ShiftEntry | undefined>(undefined);
+  const [isOvernightCarryover, setIsOvernightCarryover] = useState<boolean>(() => getOperationalShiftInfo().isOvernightCarryover);
+  const [liveShiftNow, setLiveShiftNow] = useState<'DAY' | 'NIGHT'>(() => getOperationalShiftInfo().activeShift);
 
   useEffect(() => {
     const updateTime = () => {
       const now = new Date();
       
-      // Get Persian Date & Time strictly in Asia/Tehran timezone
-      const persianDate = getTodayPersianDateStr(now);
+      // Real Persian Date & Time strictly in Asia/Tehran timezone
+      const shiftInfo = getOperationalShiftInfo(now);
+      const persianDate = shiftInfo.calendarDate;
       setCurrentDateStr(persianDate);
       setCurrentGregorianDateStr(getTodayGregorianDateStr(now));
       setCurrentTimeStr(getTodayPersianTimeStr(now));
       setCurrentWeekdayStr(getTodayPersianWeekday(now));
-      setLiveShiftNow(getCurrentShiftByTehranHour());
+      setLiveShiftNow(shiftInfo.activeShift);
+      setIsOvernightCarryover(shiftInfo.isOvernightCarryover);
 
-      const entry = schedule.find(s => s.date === persianDate);
-      setTodayEntry(entry);
+      // Between 00:00 and 07:59, the previous day's shift (19:00-08:00) is still active until 08:00 handover
+      const operationalEntry = schedule.find(s => s.date === shiftInfo.operationalDate);
+      const calendarTodayEntry = schedule.find(s => s.date === persianDate);
+      setTodayEntry(operationalEntry || calendarTodayEntry);
+      setUpcomingMorningEntry(shiftInfo.isOvernightCarryover ? calendarTodayEntry : undefined);
     };
 
     updateTime();
@@ -142,11 +133,26 @@ export const TodayHero: React.FC<TodayHeroProps> = ({
                     : 'bg-indigo-50 text-indigo-800 border-indigo-200/90'
                 }`}>
                   {liveShiftNow === 'DAY' ? <Sun size={12} className="text-amber-500 shrink-0" /> : <Moon size={12} className="text-indigo-600 shrink-0" />}
-                  <span>{liveShiftNow === 'DAY' ? 'نوبت روز فعال' : 'نوبت شب فعال'}</span>
+                  <span>
+                    {liveShiftNow === 'DAY'
+                      ? 'نوبت روز فعال'
+                      : isOvernightCarryover
+                      ? 'نوبت شب فعال (تا ۰۸:۰۰)'
+                      : 'نوبت شب فعال'}
+                  </span>
                 </span>
               </div>
               <p className="text-[11px] sm:text-xs text-slate-500 font-medium mt-0.5">
-                برنامه کشیک و پرسنل حاضر در شیفت جاری
+                {isOvernightCarryover && todayEntry ? (
+                  <>
+                    ادامه شیفت شب {todayEntry.dayName} ({toPersianDigits(todayEntry.date)}) تا تعویض شیفت ساعت ۰۸:۰۰
+                    {upcomingMorningEntry?.dayShiftPerson ? (
+                      <span className="text-slate-600 font-bold"> • تحویل بعدی (۰۸:۰۰): {upcomingMorningEntry.dayShiftPerson}</span>
+                    ) : null}
+                  </>
+                ) : (
+                  'برنامه کشیک و پرسنل حاضر در شیفت جاری'
+                )}
               </p>
             </div>
           </div>
@@ -303,7 +309,7 @@ export const TodayHero: React.FC<TodayHeroProps> = ({
                        </span>
                      ) : liveShiftNow === 'NIGHT' ? (
                        <span className="text-[10px] font-black text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.2 rounded-full">
-                         در حال انجام
+                         {isOvernightCarryover ? 'در حال انجام (تا ۰۸:۰۰)' : 'در حال انجام'}
                        </span>
                      ) : null}
                    </div>

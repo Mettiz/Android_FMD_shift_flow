@@ -4,6 +4,7 @@
  * Cloud-synchronized production roster application
  */
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Dashboard } from './components/Dashboard';
 import { GeminiChatbot } from './components/GeminiChatbot';
 import { PersonalReportModal } from './components/PersonalReportModal';
@@ -470,10 +471,13 @@ const App: React.FC = () => {
           console.error(e);
         }
         setSettingsPassword('');
-        setIsPasswordModalOpen(false);
         if (intendedTab === 'settings') {
+          passwordModalSavedScrollYRef.current = 0;
+          setIsPasswordModalOpen(false);
           setActiveTab('settings');
           window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
+        } else {
+          setIsPasswordModalOpen(false);
         }
         setIntendedTab('dashboard');
     } else {
@@ -491,6 +495,38 @@ const App: React.FC = () => {
       console.error(e);
     }
   };
+
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
+  const passwordModalSavedScrollYRef = useRef<number>(0);
+
+  // Lock background scroll & prevent mobile browser autoFocus jump-to-bottom when Login modal opens
+  useEffect(() => {
+    if (!isPasswordModalOpen) return;
+    const savedY = window.scrollY || document.documentElement.scrollTop || 0;
+    passwordModalSavedScrollYRef.current = savedY;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    // Focus input without scrolling on desktop only; on mobile let user tap input so keyboard never jumps page
+    let focusTimer: ReturnType<typeof setTimeout> | null = null;
+    if (typeof window !== 'undefined' && window.innerWidth >= 768) {
+      focusTimer = setTimeout(() => {
+        try {
+          passwordInputRef.current?.focus({ preventScroll: true });
+        } catch {}
+      }, 60);
+    }
+
+    return () => {
+      if (focusTimer) clearTimeout(focusTimer);
+      document.body.style.overflow = prevOverflow;
+      requestAnimationFrame(() => {
+        if (window.scrollY !== passwordModalSavedScrollYRef.current) {
+          window.scrollTo({ top: passwordModalSavedScrollYRef.current, left: 0, behavior: 'instant' as ScrollBehavior });
+        }
+      });
+    };
+  }, [isPasswordModalOpen]);
 
   const handleClosePasswordModal = () => {
       setIsPasswordModalOpen(false);
@@ -706,7 +742,9 @@ const App: React.FC = () => {
             : personnelListRef.current;
           const { updated } = upgradeToVibrantPersonnel(cloudPersonnel);
           const { unifiedShifts, unifiedPersonnel } = unifyPersonnelAndShifts(normalizedSchedule, updated, updated);
-          dispatchScheduleChangeNotifications(scheduleRef.current, unifiedShifts);
+          if (hasCloudHydratedRef.current || hasInitialCachedScheduleRef.current) {
+            dispatchScheduleChangeNotifications(scheduleRef.current, unifiedShifts);
+          }
           setLocalScheduleFingerprint(unifiedShifts);
           scheduleRef.current = unifiedShifts;
           personnelListRef.current = unifiedPersonnel;
@@ -3520,19 +3558,20 @@ const App: React.FC = () => {
         monthName={`${currentMonth.name} ${currentYear.toLocaleString('fa-IR', {useGrouping:false})}`}
       />
 
-      {/* Universal Owner Login Password Modal */}
-      {isPasswordModalOpen && (
+      {/* Universal Owner Login Password Modal (Portaled to document.body to prevent mobile scroll-to-bottom) */}
+      {isPasswordModalOpen && typeof document !== 'undefined' && createPortal(
           <div 
-             className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4 animate-in fade-in duration-200"
+             className="fixed inset-0 z-[99999] h-[100dvh] bg-black/50 backdrop-blur-[2px] flex items-start sm:items-center justify-center pt-16 sm:pt-4 p-4 overflow-y-auto"
              onClick={handleClosePasswordModal}
           >
               <div 
-                  className="bg-white p-6 rounded-2xl shadow-2xl border border-slate-200 text-center max-w-sm w-full animate-in zoom-in-95 relative" 
+                  className="bg-white p-6 rounded-2xl shadow-2xl border border-slate-200 text-center max-w-sm w-full relative" 
                   onClick={e => e.stopPropagation()}
               >
                   <button 
+                      type="button"
                       onClick={handleClosePasswordModal}
-                      className="absolute top-3 left-3 text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-100 transition"
+                      className="absolute top-3 left-3 text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-100 transition cursor-pointer"
                   >
                       <X size={20} />
                   </button>
@@ -3547,14 +3586,16 @@ const App: React.FC = () => {
                   
                   <div className="space-y-3">
                       <input 
+                         ref={passwordInputRef}
                          id="settings-pwd-input"
-                         type="password" 
+                         type="password"
+                         inputMode="numeric"
+                         autoComplete="current-password"
                          className="w-full bg-slate-50 border border-slate-300 text-slate-900 placeholder-slate-400 text-center rounded-xl px-3 py-2.5 text-base focus:ring-2 focus:ring-blue-500 focus:bg-white outline-none dir-ltr tracking-widest font-black transition"
                          placeholder="****"
                          value={settingsPassword}
                          onChange={e => { setSettingsPassword(e.target.value); if (passwordModalError) setPasswordModalError(null); }}
                          onKeyDown={e => e.key === 'Enter' && handleUnlockSettings()}
-                         autoFocus
                       />
                       {passwordModalError && (
                         <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-xl px-3 py-2 text-xs font-bold flex items-center justify-center gap-1.5">
@@ -3564,12 +3605,14 @@ const App: React.FC = () => {
                       )}
                       <div className="flex gap-2">
                           <button 
+                             type="button"
                              onClick={handleClosePasswordModal}
                              className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer"
                           >
                               انصراف
                           </button>
                           <button 
+                             type="button"
                              onClick={handleUnlockSettings}
                              className="flex-1 bg-slate-900 text-white px-3 py-2.5 rounded-xl text-xs font-bold hover:bg-black transition shadow-md cursor-pointer"
                           >
@@ -3578,7 +3621,8 @@ const App: React.FC = () => {
                       </div>
                   </div>
               </div>
-          </div>
+          </div>,
+          document.body
       )}
 
       {/* In-App Iframe-Safe Confirmation Modal */}
