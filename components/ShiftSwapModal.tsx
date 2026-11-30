@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  KeyRound,
   Send,
   ShieldAlert,
   Sun,
@@ -22,7 +23,6 @@ import {
   toPersianDigits,
 } from '../utils/persianDate';
 import {
-  isManagerOrSupervisorUser,
   loadUserAndroidSettings,
   saveUserAndroidSettings,
 } from '../utils/shiftNotifications';
@@ -32,14 +32,20 @@ import {
   ShiftConflictIssue,
 } from '../utils/shiftConflictGuard';
 
+export interface SwapActionResult {
+  ok: boolean;
+  error?: string;
+}
+
 interface ShiftSwapButtonProps {
   schedule: ShiftEntry[];
   personnelList: Personnel[];
   shiftWorkers: string[];
   swapRequests: ShiftSwapRequest[];
   isOwner: boolean;
+  onOpenOwnerLogin?: () => void;
   onCreateSwapRequest: (req: Omit<ShiftSwapRequest, 'id' | 'createdAt' | 'status'>) => void;
-  onApproveSwapRequest: (req: ShiftSwapRequest, reviewerName: string) => void;
+  onApproveSwapRequest: (req: ShiftSwapRequest, reviewerName: string) => SwapActionResult;
   onRejectSwapRequest: (reqId: string, reviewerName: string, note?: string) => void;
   onCancelSwapRequest: (reqId: string) => void;
   onClearResolvedSwapRequests: () => void;
@@ -106,10 +112,10 @@ function getUpcomingShiftsForPerson(schedule: ShiftEntry[], personName: string):
 
 export const ShiftSwapButton: React.FC<ShiftSwapButtonProps> = ({
   schedule,
-  personnelList,
   shiftWorkers,
   swapRequests,
   isOwner,
+  onOpenOwnerLogin,
   onCreateSwapRequest,
   onApproveSwapRequest,
   onRejectSwapRequest,
@@ -150,26 +156,23 @@ export const ShiftSwapButton: React.FC<ShiftSwapButtonProps> = ({
     };
   }, [isOpen]);
 
-  const isReviewer = useMemo(
-    () => isManagerOrSupervisorUser(selectedUserName, personnelList, schedule, isOwner),
-    [selectedUserName, personnelList, schedule, isOwner]
-  );
+  // Strictly Manager-only approval (فقط با تأیید مدیر)
+  const canApprove = Boolean(isOwner);
 
   const reviewerDisplayName = useMemo(() => {
-    if (isOwner) return selectedUserName ? `مدیر (${selectedUserName})` : 'مدیر سیستم';
-    return selectedUserName ? `سرپرست (${selectedUserName})` : 'سرپرست';
-  }, [isOwner, selectedUserName]);
+    return selectedUserName ? `مدیر (${selectedUserName})` : 'مدیر سیستم';
+  }, [selectedUserName]);
 
   // Pending count badge on navbar button
   const relevantPendingCount = useMemo(() => {
     const pending = swapRequests.filter((r) => r.status === 'pending');
-    if (isReviewer) return pending.length;
+    if (canApprove) return pending.length;
     const myNorm = normName(selectedUserName);
     if (!myNorm) return 0;
     return pending.filter(
       (r) => normName(r.requesterName) === myNorm || normName(r.targetPersonName) === myNorm
     ).length;
-  }, [swapRequests, isReviewer, selectedUserName]);
+  }, [swapRequests, canApprove, selectedUserName]);
 
   // Lock body scroll while open
   useEffect(() => {
@@ -177,8 +180,8 @@ export const ShiftSwapButton: React.FC<ShiftSwapButtonProps> = ({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
-    // Default tab: reviewers with pending items land straight on the pending list
-    if (isReviewer && relevantPendingCount > 0) {
+    // Default tab: manager with pending items lands straight on the pending inbox for 1-click approval
+    if (canApprove && relevantPendingCount > 0) {
       setActiveTab('list');
       setListFilter('pending');
     } else {
@@ -281,6 +284,25 @@ export const ShiftSwapButton: React.FC<ShiftSwapButtonProps> = ({
       }
     }
 
+    // Prevent accidental duplicate pending request on the exact same shift & partner
+    const duplicatePending = swapRequests.some(
+      (r) =>
+        r.status === 'pending' &&
+        normName(r.requesterName) === normName(requesterName) &&
+        normName(r.targetPersonName) === normName(targetPersonName) &&
+        normDate(r.sourceDate) === normDate(src.date) &&
+        r.sourceShiftType === src.shiftType &&
+        r.requestType === requestType &&
+        (!tgt || (normDate(r.targetDate) === normDate(tgt.date) && r.targetShiftType === tgt.shiftType))
+    );
+    if (duplicatePending) {
+      setFormFeedback({
+        type: 'error',
+        text: 'یک درخواست مشابه در انتظار تأیید مدیر برای همین شیفت قبلاً ثبت شده است.',
+      });
+      return;
+    }
+
     // Remember user's identity if not set yet so they receive approval/rejection notifications
     const currentSettings = loadUserAndroidSettings();
     if (!currentSettings.selectedPerson) {
@@ -308,7 +330,7 @@ export const ShiftSwapButton: React.FC<ShiftSwapButtonProps> = ({
     setReason('');
     setFormFeedback({
       type: 'success',
-      text: 'درخواست جابه‌جایی شما با موفقیت ثبت شد و برای بررسی مدیر/سرپرست ارسال گردید.',
+      text: 'درخواست جابه‌جایی ثبت شد و اعلان آن برای مدیر ارسال گردید.',
     });
     setActiveTab('list');
     setListFilter('pending');
@@ -350,11 +372,9 @@ export const ShiftSwapButton: React.FC<ShiftSwapButtonProps> = ({
                       درخواست جابه‌جایی شیفت
                     </h2>
                     <p className="text-[11px] text-slate-300 mt-0.5 truncate">
-                      {isOwner
-                        ? 'پنل بررسی و تأیید مدیر (با کنترل خودکار تداخل و خستگی)'
-                        : isReviewer
-                        ? 'پنل بررسی سرپرست و ثبت درخواست جابه‌جایی'
-                        : 'ثبت پیشنهاد تعویض یا واگذاری شیفت برای تأیید مدیریت'}
+                      {canApprove
+                        ? 'پنل بررسی و تأیید مدیر (تأیید یک‌کلیک + به‌روزرسانی خودکار جدول و ارسال اعلان)'
+                        : 'ثبت پیشنهاد تعویض یا واگذاری شیفت (اعمال نهایی فقط با تأیید مدیر)'}
                     </p>
                   </div>
                 </div>
@@ -583,7 +603,7 @@ export const ShiftSwapButton: React.FC<ShiftSwapButtonProps> = ({
                       className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-sm transition cursor-pointer"
                     >
                       <Send className="w-4 h-4" />
-                      <span>ارسال درخواست برای تأیید</span>
+                      <span>ارسال درخواست برای تأیید مدیر</span>
                     </button>
                   </form>
                 ) : (
@@ -807,7 +827,7 @@ export const ShiftSwapButton: React.FC<ShiftSwapButtonProps> = ({
                                     </button>
                                   )}
 
-                                  {isReviewer && (
+                                  {canApprove ? (
                                     <>
                                       <button
                                         type="button"
@@ -823,21 +843,47 @@ export const ShiftSwapButton: React.FC<ShiftSwapButtonProps> = ({
 
                                       <button
                                         type="button"
-                                        onClick={() => onApproveSwapRequest(req, reviewerDisplayName)}
+                                        onClick={() => {
+                                          const res = onApproveSwapRequest(req, reviewerDisplayName);
+                                          if (res && !res.ok) {
+                                            setFormFeedback({
+                                              type: 'error',
+                                              text: res.error || 'امکان اعمال جابه‌جایی وجود نداشت.',
+                                            });
+                                          } else {
+                                            setFormFeedback({
+                                              type: 'success',
+                                              text: `درخواست ${req.requesterName} و ${req.targetPersonName} تأیید شد، جدول خودکار آپدیت گردید و اعلان برای هر دو نفر ارسال شد.`,
+                                            });
+                                          }
+                                        }}
                                         className={`inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl text-white text-[11px] font-black shadow-2xs transition cursor-pointer ${
-                                          hasConflicts && !isOwner
+                                          hasConflicts
                                             ? 'bg-amber-600 hover:bg-amber-700'
                                             : 'bg-emerald-600 hover:bg-emerald-700'
                                         }`}
                                       >
                                         <Check className="w-3.5 h-3.5" />
-                                        <span>
-                                          {hasConflicts && !isOwner
-                                            ? 'نیازمند تأیید مدیر'
-                                            : 'تأیید و اعمال در جدول'}
-                                        </span>
+                                        <span>{hasConflicts ? 'تأیید مدیر (با وجود هشدار)' : 'تأیید و اعمال در جدول'}</span>
                                       </button>
                                     </>
+                                  ) : (
+                                    <div className="flex items-center gap-2 text-[10.5px] font-bold text-slate-500">
+                                      <span>در انتظار تأیید مدیر</span>
+                                      {onOpenOwnerLogin && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setIsOpen(false);
+                                            onOpenOwnerLogin();
+                                          }}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-200 transition cursor-pointer"
+                                        >
+                                          <KeyRound className="w-3 h-3" />
+                                          <span>ورود مدیر</span>
+                                        </button>
+                                      )}
+                                    </div>
                                   )}
                                 </div>
                               )}

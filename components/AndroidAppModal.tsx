@@ -34,7 +34,7 @@ import {
   Radio,
 } from 'lucide-react';
 import { useOnlineStatus } from '../utils/usePWAInstall';
-import { ShiftEntry, Personnel, DailyProcessMap } from '../types';
+import { ShiftEntry, Personnel, DailyProcessMap, ShiftSwapRequest } from '../types';
 import { toPersianDigits } from '../utils/persianDate';
 import { getPersonColor } from '../utils/personnelColors';
 import {
@@ -388,6 +388,7 @@ interface UserSettingsButtonProps {
   schedule: ShiftEntry[];
   personnelList: Personnel[];
   dailyProcesses?: DailyProcessMap;
+  swapRequests?: ShiftSwapRequest[];
   currentMonthName?: string;
   currentYear?: number;
   currentMonthCode?: string;
@@ -398,6 +399,7 @@ export const UserSettingsButton: React.FC<UserSettingsButtonProps> = ({
   schedule,
   personnelList,
   dailyProcesses,
+  swapRequests,
   currentMonthName = 'آبان',
   currentYear = 1405,
   currentMonthCode = '08',
@@ -479,14 +481,15 @@ export const UserSettingsButton: React.FC<UserSettingsButtonProps> = ({
     [settings.selectedPerson, personnelList, schedule, isOwner]
   );
 
-  // Sync Service Worker & Native Android Background Watcher whenever settings, role, or schedule changes
+  // Sync Service Worker & Native Android Background Watcher whenever settings, role, schedule, or swap requests change
   useEffect(() => {
     syncBackgroundServiceWorkerState(settings, schedule, {
       receiveAllShiftChanges: isAllChangesRecipient,
       personnelList,
       isOwner,
+      swapRequests,
     });
-  }, [settings, schedule, isAllChangesRecipient, personnelList, isOwner]);
+  }, [settings, schedule, isAllChangesRecipient, personnelList, isOwner, swapRequests]);
 
   // Apply High Readability / Large Font Mode on document root if enabled
   useEffect(() => {
@@ -751,6 +754,7 @@ export const UserSettingsButton: React.FC<UserSettingsButtonProps> = ({
         receiveAllShiftChanges: isAllChangesRecipient,
         personnelList,
         isOwner,
+        swapRequests,
       });
     }
     showToast('تاریخچه اعلان‌ها به طور کامل پاک شد و موارد قبلی مجدد نمایش داده نمی‌شوند.');

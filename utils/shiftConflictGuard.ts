@@ -329,8 +329,12 @@ export function applySwapRequestToSchedule(
         };
       }
       if (entry.extraDayPersons?.some((p) => normalizePerson(p) === fromNorm)) {
-        const updatedExtras = entry.extraDayPersons.map((p) =>
-          normalizePerson(p) === fromNorm ? toName : p
+        const updatedExtras = Array.from(
+          new Set(
+            entry.extraDayPersons
+              .map((p) => (normalizePerson(p) === fromNorm ? toName : p))
+              .filter((p) => normalizePerson(p) !== normalizePerson(entry.dayShiftPerson))
+          )
         );
         return {
           found: true,
@@ -357,8 +361,12 @@ export function applySwapRequestToSchedule(
         };
       }
       if (entry.extraNightPersons?.some((p) => normalizePerson(p) === fromNorm)) {
-        const updatedExtras = entry.extraNightPersons.map((p) =>
-          normalizePerson(p) === fromNorm ? toName : p
+        const updatedExtras = Array.from(
+          new Set(
+            entry.extraNightPersons
+              .map((p) => (normalizePerson(p) === fromNorm ? toName : p))
+              .filter((p) => normalizePerson(p) !== normalizePerson(entry.nightShiftPerson))
+          )
         );
         return {
           found: true,

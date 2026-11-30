@@ -470,17 +470,33 @@ export async function requestSystemNotificationPermission(): Promise<string> {
 export async function syncBackgroundServiceWorkerState(
   settings: UserAndroidSettings,
   schedule: ShiftEntry[],
-  options?: { receiveAllShiftChanges?: boolean; personnelList?: Personnel[]; isOwner?: boolean }
+  options?: {
+    receiveAllShiftChanges?: boolean;
+    personnelList?: Personnel[];
+    isOwner?: boolean;
+    swapRequests?: ShiftSwapRequest[];
+  }
 ): Promise<void> {
   if (typeof window === 'undefined') return;
+
+  const isOwnerFlag =
+    options?.isOwner !== undefined
+      ? Boolean(options.isOwner)
+      : (() => {
+          try {
+            return localStorage.getItem('shiftflow_is_owner_authenticated') === 'true';
+          } catch {
+            return false;
+          }
+        })();
 
   const receiveAllShiftChanges =
     options?.receiveAllShiftChanges !== undefined
       ? options.receiveAllShiftChanges
-      : isManagerOrSupervisorUser(settings.selectedPerson, options?.personnelList, schedule, options?.isOwner);
+      : isManagerOrSupervisorUser(settings.selectedPerson, options?.personnelList, schedule, isOwnerFlag);
 
   const shouldWatchInBg = Boolean(
-    settings.backgroundActiveEnabled && (settings.selectedPerson?.trim() || receiveAllShiftChanges)
+    settings.backgroundActiveEnabled && (settings.selectedPerson?.trim() || receiveAllShiftChanges || isOwnerFlag)
   );
 
   const win = window as unknown as { AndroidBridge?: NativeAndroidBridge };
@@ -488,7 +504,7 @@ export async function syncBackgroundServiceWorkerState(
     try {
       win.AndroidBridge.setBackgroundActive(
         shouldWatchInBg,
-        settings.selectedPerson || (receiveAllShiftChanges ? MANAGER_NOTIF_OWNER_LABEL : '')
+        settings.selectedPerson || (receiveAllShiftChanges || isOwnerFlag ? MANAGER_NOTIF_OWNER_LABEL : '')
       );
     } catch {}
   }
@@ -505,9 +521,13 @@ export async function syncBackgroundServiceWorkerState(
           type: 'CONFIGURE_BG_WATCHER',
           selectedPerson: settings.selectedPerson,
           receiveAllShiftChanges,
+          isOwner: isOwnerFlag,
           notifyOnShiftChange: settings.notifyOnShiftChange,
           backgroundActiveEnabled: settings.backgroundActiveEnabled,
           scheduleJson: JSON.stringify(schedule || []),
+          ...(options?.swapRequests !== undefined
+            ? { swapRequestsJson: JSON.stringify(options.swapRequests || []) }
+            : {}),
         });
       }
     } catch {}
@@ -967,7 +987,7 @@ const recentDispatchFingerprints = new Map<string, number>();
 export function dispatchScheduleChangeNotifications(
   oldSchedule: ShiftEntry[] | null | undefined,
   newSchedule: ShiftEntry[] | null | undefined,
-  options?: { personnelList?: Personnel[]; isOwner?: boolean }
+  options?: { personnelList?: Personnel[]; isOwner?: boolean; skipShiftKeys?: Set<string> }
 ): ShiftNotificationItem[] {
   if (!oldSchedule || !newSchedule || oldSchedule.length === 0 || newSchedule.length === 0) {
     return [];
@@ -995,6 +1015,9 @@ export function dispatchScheduleChangeNotifications(
   const dismissedKeys = loadDismissedNotificationKeys();
 
   const freshItems = detected.filter((item) => {
+    if (options?.skipShiftKeys && options.skipShiftKeys.has(`${toEnglishDigits(item.shiftDate)}_${item.shiftKind}`)) {
+      return false;
+    }
     const permanentFp = getNotificationFingerprint(item);
     if (dismissedKeys.has(permanentFp) || existingHistoryFps.has(permanentFp)) {
       return false;
@@ -1051,9 +1074,52 @@ export function dispatchScheduleChangeNotifications(
 }
 
 /**
+ * Returns shift keys ("YYYY/MM/DD_Day" | "YYYY/MM/DD_Night") covered by swap requests
+ * that just transitioned to approved for the active user, preventing duplicate alerts
+ * when schedule + swapRequests arrive in the same cloud sync payload.
+ */
+export function getCoveredShiftKeysFromApprovedSwaps(
+  prevRequests: ShiftSwapRequest[],
+  nextRequests: ShiftSwapRequest[],
+  selectedPerson?: string
+): Set<string> {
+  const keys = new Set<string>();
+  const selectedKey = normalizePersonNameKey(selectedPerson || loadUserAndroidSettings().selectedPerson || '');
+  if (!selectedKey || !Array.isArray(nextRequests)) return keys;
+
+  const prevMap = new Map<string, ShiftSwapRequest>();
+  for (const r of prevRequests || []) {
+    if (r?.id) prevMap.set(r.id, r);
+  }
+
+  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+  const nowMs = Date.now();
+
+  for (const req of nextRequests) {
+    if (!req?.id || req.status !== 'approved') continue;
+    const prev = prevMap.get(req.id);
+    const transitioned = prev ? prev.status === 'pending' : Boolean(req.reviewedAt && nowMs - Date.parse(req.reviewedAt) <= sevenDaysMs);
+    if (!transitioned) continue;
+
+    const isInvolved =
+      selectedKey === normalizePersonNameKey(req.requesterName) ||
+      selectedKey === normalizePersonNameKey(req.targetPersonName);
+    if (!isInvolved) continue;
+
+    keys.add(`${toEnglishDigits(req.sourceDate)}_${req.sourceShiftType}`);
+    if (req.requestType === 'mutual_swap' && req.targetDate && req.targetShiftType) {
+      keys.add(`${toEnglishDigits(req.targetDate)}_${req.targetShiftType}`);
+    }
+  }
+
+  return keys;
+}
+
+/**
  * Dispatches real-time in-app & OS notifications when Shift Swap Requests are created, approved, or rejected.
- * - New pending request: notifies Managers, Supervisors, and the target coworker.
- * - Approved / Rejected request: notifies the requester, target coworker, and Managers/Supervisors.
+ * - New pending request: notifies Manager (`isOwner`) immediately (and target coworker).
+ * - Approved / Rejected request: notifies BOTH the requester AND the target coworker
+ *   (including catch-up on reopen if approved while the app was closed, deduplicated via fingerprints).
  */
 export function dispatchSwapRequestNotifications(
   prevRequests: ShiftSwapRequest[],
@@ -1066,20 +1132,26 @@ export function dispatchSwapRequestNotifications(
 
   const selectedPerson = (settings.selectedPerson || '').trim();
   const selectedKey = normalizePersonNameKey(selectedPerson);
-  const isMgrOrSup = isManagerOrSupervisorUser(
-    selectedPerson,
-    options?.personnelList,
-    options?.schedule,
-    options?.isOwner
-  );
+  const isOwnerFlag =
+    options?.isOwner !== undefined
+      ? Boolean(options.isOwner)
+      : (() => {
+          try {
+            return localStorage.getItem('shiftflow_is_owner_authenticated') === 'true';
+          } catch {
+            return false;
+          }
+        })();
 
-  if (!selectedKey && !isMgrOrSup) return [];
+  if (!selectedKey && !isOwnerFlag) return [];
 
   const prevMap = new Map<string, ShiftSwapRequest>();
   for (const r of prevRequests || []) {
     if (r?.id) prevMap.set(r.id, r);
   }
 
+  const nowMs = Date.now();
+  const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
   const nowIso = new Date().toISOString();
   const persianTime = getNowPersianTimeStr();
   const generated: ShiftNotificationItem[] = [];
@@ -1099,22 +1171,32 @@ export function dispatchSwapRequestNotifications(
         ? `تعویض ${srcShiftLabel} ${srcDateFa} (${req.requesterName}) با ${req.targetShiftType === 'Day' ? 'شیفت روز' : 'شیفت شب'} ${toPersianDigits(req.targetDate)} (${req.targetPersonName})`
         : `واگذاری ${srcShiftLabel} ${srcDateFa} از ${req.requesterName} به ${req.targetPersonName}`;
 
-    // Case 1: Brand new pending request
+    // Case 1: New pending request -> Alert Manager (isOwner) and target coworker
     if (!prev && req.status === 'pending') {
-      if (isMgrOrSup || isTarget) {
+      if (isOwnerFlag) {
         const ownerLabel = selectedPerson || MANAGER_NOTIF_OWNER_LABEL;
         generated.push({
-          id: `swap-req-new-${req.id}`,
+          id: `swap-req-new-mgr-${req.id}`,
           timestamp: nowIso,
           persianTime,
           personName: ownerLabel,
           type: 'swap_added',
-          title: isTarget
-            ? `پیشنهاد جابه‌جایی شیفت از ${req.requesterName}`
-            : `درخواست جدید جابه‌جایی شیفت (${req.sourceDayName} ${srcDateFa})`,
-          message: isTarget
-            ? `${req.requesterName} درخواست ${swapSummary} ثبت کرده است (در انتظار تأیید مدیریت).`
-            : `${swapSummary} ثبت شد و در انتظار بررسی و تأیید است.${req.reason ? ` دلیل: ${req.reason}` : ''}`,
+          title: `درخواست جدید جابه‌جایی شیفت (${req.sourceDayName} ${srcDateFa})`,
+          message: `${swapSummary} ثبت شد و منتظر تأیید شماست.${req.reason ? ` توضیح: ${req.reason}` : ''}`,
+          shiftDate: req.sourceDate,
+          shiftDayName: req.sourceDayName,
+          shiftKind: req.sourceShiftType,
+          read: false,
+        });
+      } else if (isTarget) {
+        generated.push({
+          id: `swap-req-new-tgt-${req.id}`,
+          timestamp: nowIso,
+          persianTime,
+          personName: selectedPerson,
+          type: 'swap_added',
+          title: `پیشنهاد جابه‌جایی شیفت از ${req.requesterName}`,
+          message: `${req.requesterName} درخواست ${swapSummary} را ثبت کرد (در انتظار تأیید مدیر).`,
           shiftDate: req.sourceDate,
           shiftDayName: req.sourceDayName,
           shiftKind: req.sourceShiftType,
@@ -1123,28 +1205,32 @@ export function dispatchSwapRequestNotifications(
       }
     }
 
-    // Case 2: Status changed from pending -> approved or rejected
-    if (prev && prev.status === 'pending' && (req.status === 'approved' || req.status === 'rejected')) {
-      if (isRequester || isTarget) {
-        const isApproved = req.status === 'approved';
-        generated.push({
-          id: `swap-req-${req.status}-${req.id}`,
-          timestamp: nowIso,
-          persianTime,
-          personName: selectedPerson,
-          type: isApproved ? 'swap_added' : 'swap_removed',
-          title: isApproved
-            ? `تأیید درخواست جابه‌جایی شیفت (${srcDateFa})`
-            : `رد درخواست جابه‌جایی شیفت (${srcDateFa})`,
-          message: isApproved
-            ? `درخواست ${swapSummary} توسط ${req.reviewedBy || 'مدیریت'} تأیید و در جدول شیفت اعمال شد.`
-            : `درخواست ${swapSummary} توسط ${req.reviewedBy || 'مدیریت'} رد شد.${req.reviewNote ? ` توضیح: ${req.reviewNote}` : ''}`,
-          shiftDate: req.sourceDate,
-          shiftDayName: req.sourceDayName,
-          shiftKind: req.sourceShiftType,
-          read: false,
-        });
-      }
+    // Case 2: Request approved or rejected -> Notify BOTH requester and target coworker
+    const isResolvedStatus = req.status === 'approved' || req.status === 'rejected';
+    const justResolved =
+      isResolvedStatus &&
+      ((prev && prev.status === 'pending') ||
+        (!prev && Boolean(req.reviewedAt && nowMs - Date.parse(req.reviewedAt) <= sevenDaysMs)));
+
+    if (justResolved && (isRequester || isTarget)) {
+      const isApproved = req.status === 'approved';
+      generated.push({
+        id: `swap-req-${req.status}-${req.id}`,
+        timestamp: nowIso,
+        persianTime,
+        personName: selectedPerson,
+        type: isApproved ? 'swap_added' : 'swap_removed',
+        title: isApproved
+          ? `تأیید جابه‌جایی شیفت (${req.sourceDayName} ${srcDateFa})`
+          : `رد درخواست جابه‌جایی شیفت (${req.sourceDayName} ${srcDateFa})`,
+        message: isApproved
+          ? `درخواست ${swapSummary} توسط ${req.reviewedBy || 'مدیر سیستم'} تأیید شد و جدول شیفت به‌طور خودکار به‌روزرسانی گردید.`
+          : `درخواست ${swapSummary} توسط ${req.reviewedBy || 'مدیر سیستم'} رد شد.${req.reviewNote ? ` توضیح: ${req.reviewNote}` : ''}`,
+        shiftDate: req.sourceDate,
+        shiftDayName: req.sourceDayName,
+        shiftKind: req.sourceShiftType,
+        read: false,
+      });
     }
   }
 
@@ -1167,9 +1253,13 @@ export function dispatchSwapRequestNotifications(
   triggerAndroidHaptic([80, 50, 120], settings.hapticEnabled);
 
   freshItems.slice(0, 3).forEach((item, idx) => {
-    setTimeout(() => {
+    if (idx === 0) {
       sendNativeAndroidNotification(item.title, item.message, item.id);
-    }, idx * 80);
+    } else {
+      setTimeout(() => {
+        sendNativeAndroidNotification(item.title, item.message, item.id);
+      }, idx * 80);
+    }
   });
 
   if (typeof window !== 'undefined') {

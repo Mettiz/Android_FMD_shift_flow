@@ -2,8 +2,10 @@
 const BG_STATE = {
   selectedPerson: '',
   receiveAllShiftChanges: false,
+  isOwner: false,
   lastUpdatedAt: '',
   lastScheduleJson: '',
+  lastSwapRequestsJson: '',
   notifyOnShiftChange: true,
   pollingTimer: null,
 };
@@ -172,7 +174,8 @@ function extractSwYearMonth(dateStr) {
 async function checkServerScheduleInBackground(forceCheck = false) {
   const person = (BG_STATE.selectedPerson || '').trim();
   const receiveAll = Boolean(BG_STATE.receiveAllShiftChanges);
-  if (!BG_STATE.notifyOnShiftChange || (!person && !receiveAll)) return;
+  const isOwner = Boolean(BG_STATE.isOwner);
+  if (!BG_STATE.notifyOnShiftChange || (!person && !receiveAll && !isOwner)) return;
   try {
     const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const hasVisibleClient = clientList.some((c) => c.visibilityState === 'visible');
@@ -185,7 +188,102 @@ async function checkServerScheduleInBackground(forceCheck = false) {
     const newUpdatedAt = json.data.updatedAt || '';
     const newSchedule = json.data.schedule;
     const newScheduleJson = JSON.stringify(newSchedule);
+    const newSwapRequests = Array.isArray(json.data.swapRequests) ? json.data.swapRequests : [];
+    const newSwapRequestsJson = JSON.stringify(newSwapRequests);
 
+    // 1. Check Swap Requests Changes (Manager pending alerts + both workers approved/rejected alerts)
+    const coveredSwapShiftKeys = new Set();
+    if (!BG_STATE.lastSwapRequestsJson) {
+      BG_STATE.lastSwapRequestsJson = newSwapRequestsJson;
+    } else if (newSwapRequestsJson !== BG_STATE.lastSwapRequestsJson) {
+      let prevReqs = [];
+      try {
+        prevReqs = JSON.parse(BG_STATE.lastSwapRequestsJson) || [];
+      } catch {}
+      BG_STATE.lastSwapRequestsJson = newSwapRequestsJson;
+
+      if (!hasVisibleClient) {
+        const prevReqMap = new Map();
+        for (const r of prevReqs) {
+          if (r && r.id) prevReqMap.set(r.id, r);
+        }
+
+        for (const req of newSwapRequests) {
+          if (!req || !req.id) continue;
+          const prev = prevReqMap.get(req.id);
+          const isRequester = Boolean(person && isSamePerson(person, req.requesterName));
+          const isTarget = Boolean(person && isSamePerson(person, req.targetPersonName));
+          const srcLabel = req.sourceShiftType === 'Day' ? 'شیفت روز' : 'شیفت شب';
+          const summary =
+            req.requestType === 'mutual_swap' && req.targetDate && req.targetShiftType
+              ? `تعویض ${srcLabel} ${req.sourceDate} (${req.requesterName}) با ${req.targetShiftType === 'Day' ? 'شیفت روز' : 'شیفت شب'} ${req.targetDate} (${req.targetPersonName})`
+              : `واگذاری ${srcLabel} ${req.sourceDate} از ${req.requesterName} به ${req.targetPersonName}`;
+
+          if (!prev && req.status === 'pending') {
+            if (isOwner) {
+              await self.registration.showNotification(
+                `درخواست جدید جابه‌جایی شیفت (${req.sourceDayName || ''} ${req.sourceDate})`,
+                {
+                  body: `${summary} ثبت شد و منتظر تأیید شماست.${req.reason ? ' توضیح: ' + req.reason : ''}`,
+                  icon: './pwa-192x192.png',
+                  badge: './pwa-192x192.png',
+                  dir: 'rtl',
+                  lang: 'fa',
+                  vibrate: [200, 100, 250, 100, 300],
+                  tag: `sw-swap-new-${req.id}`,
+                  renotify: true,
+                  requireInteraction: true,
+                }
+              );
+            } else if (isTarget) {
+              await self.registration.showNotification(
+                `پیشنهاد جابه‌جایی شیفت از ${req.requesterName}`,
+                {
+                  body: `${req.requesterName} درخواست ${summary} را ثبت کرد (در انتظار تأیید مدیر).`,
+                  icon: './pwa-192x192.png',
+                  badge: './pwa-192x192.png',
+                  dir: 'rtl',
+                  lang: 'fa',
+                  vibrate: [200, 100, 250],
+                  tag: `sw-swap-tgt-${req.id}`,
+                  renotify: true,
+                }
+              );
+            }
+          } else if (prev && prev.status === 'pending' && (req.status === 'approved' || req.status === 'rejected')) {
+            if (isRequester || isTarget) {
+              const isApproved = req.status === 'approved';
+              if (isApproved) {
+                coveredSwapShiftKeys.add(`${req.sourceDate}_${req.sourceShiftType}`);
+                if (req.requestType === 'mutual_swap' && req.targetDate && req.targetShiftType) {
+                  coveredSwapShiftKeys.add(`${req.targetDate}_${req.targetShiftType}`);
+                }
+              }
+              await self.registration.showNotification(
+                isApproved
+                  ? `تأیید جابه‌جایی شیفت (${req.sourceDayName || ''} ${req.sourceDate})`
+                  : `رد درخواست جابه‌جایی شیفت (${req.sourceDayName || ''} ${req.sourceDate})`,
+                {
+                  body: isApproved
+                    ? `درخواست ${summary} توسط ${req.reviewedBy || 'مدیر سیستم'} تأیید شد و جدول خودکار آپدیت گردید.`
+                    : `درخواست ${summary} توسط ${req.reviewedBy || 'مدیر سیستم'} رد شد.${req.reviewNote ? ' توضیح: ' + req.reviewNote : ''}`,
+                  icon: './pwa-192x192.png',
+                  badge: './pwa-192x192.png',
+                  dir: 'rtl',
+                  lang: 'fa',
+                  vibrate: [200, 100, 250, 100, 300],
+                  tag: `sw-swap-${req.status}-${req.id}`,
+                  renotify: true,
+                  requireInteraction: true,
+                }
+              );
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Check Schedule Changes
     if (!BG_STATE.lastScheduleJson) {
       BG_STATE.lastScheduleJson = newScheduleJson;
       BG_STATE.lastUpdatedAt = newUpdatedAt;
@@ -214,8 +312,8 @@ async function checkServerScheduleInBackground(forceCheck = false) {
       const oldEntry = oldMap.get(newEntry.date);
       if (!oldEntry) continue;
 
-      let notifiedDay = false;
-      let notifiedNight = false;
+      let notifiedDay = coveredSwapShiftKeys.has(`${newEntry.date}_Day`);
+      let notifiedNight = coveredSwapShiftKeys.has(`${newEntry.date}_Night`);
       let notifiedOnCall = false;
 
       if (person) {
@@ -224,7 +322,7 @@ async function checkServerScheduleInBackground(forceCheck = false) {
         const newDay = newR.dayAll || [];
         const newNight = newR.nightAll || [];
 
-        if (oldR.isDay && !newR.isDay) {
+        if (!notifiedDay && oldR.isDay && !newR.isDay) {
           notifiedDay = true;
           await self.registration.showNotification(
             `جابجایی/حذف از شیفت روز (${newEntry.dayName} ${newEntry.date})`,
@@ -240,7 +338,7 @@ async function checkServerScheduleInBackground(forceCheck = false) {
               requireInteraction: true,
             }
           );
-        } else if (!oldR.isDay && newR.isDay) {
+        } else if (!notifiedDay && !oldR.isDay && newR.isDay) {
           notifiedDay = true;
           await self.registration.showNotification(
             `ثبت شیفت روز جدید (${newEntry.dayName} ${newEntry.date})`,
@@ -258,7 +356,7 @@ async function checkServerScheduleInBackground(forceCheck = false) {
           );
         }
 
-        if (oldR.isNight && !newR.isNight) {
+        if (!notifiedNight && oldR.isNight && !newR.isNight) {
           notifiedNight = true;
           await self.registration.showNotification(
             `جابجایی/حذف از شیفت شب (${newEntry.dayName} ${newEntry.date})`,
@@ -274,7 +372,7 @@ async function checkServerScheduleInBackground(forceCheck = false) {
               requireInteraction: true,
             }
           );
-        } else if (!oldR.isNight && newR.isNight) {
+        } else if (!notifiedNight && !oldR.isNight && newR.isNight) {
           notifiedNight = true;
           await self.registration.showNotification(
             `ثبت شیفت شب جدید (${newEntry.dayName} ${newEntry.date})`,
@@ -421,15 +519,19 @@ self.addEventListener('message', (event) => {
   } else if (data.type === 'CONFIGURE_BG_WATCHER') {
     BG_STATE.selectedPerson = (data.selectedPerson || '').trim();
     BG_STATE.receiveAllShiftChanges = Boolean(data.receiveAllShiftChanges);
+    BG_STATE.isOwner = Boolean(data.isOwner);
     BG_STATE.notifyOnShiftChange = data.notifyOnShiftChange !== false;
     if (data.scheduleJson) {
       BG_STATE.lastScheduleJson = data.scheduleJson;
+    }
+    if (typeof data.swapRequestsJson === 'string') {
+      BG_STATE.lastSwapRequestsJson = data.swapRequestsJson;
     }
     if (BG_STATE.pollingTimer) {
       clearInterval(BG_STATE.pollingTimer);
       BG_STATE.pollingTimer = null;
     }
-    if (data.backgroundActiveEnabled !== false && (BG_STATE.selectedPerson || BG_STATE.receiveAllShiftChanges)) {
+    if (data.backgroundActiveEnabled !== false && (BG_STATE.selectedPerson || BG_STATE.receiveAllShiftChanges || BG_STATE.isOwner)) {
       const isStaticHost =
         typeof self !== 'undefined' &&
         self.location &&

@@ -11,17 +11,19 @@ import { PersonalReportModal } from './components/PersonalReportModal';
 import { DataManagement } from './components/DataManagement';
 import { ProcessSettings } from './components/ProcessSettings';
 import { PWAInstallButton, UserSettingsButton, OfflineIndicator } from './components/AndroidAppModal';
+import { ShiftSwapButton, SwapActionResult } from './components/ShiftSwapModal';
 import { SCHEDULE_DATA, INITIAL_PERSONNEL } from './constants';
 import { INITIAL_STAFF, generateNextMonth, getDaysInPersianMonth, validateSwap } from './utils/scheduler';
-import { ShiftEntry, Personnel, AppData, PublishedRange, DailyProcessMap, ProcessDefinition } from './types';
+import { ShiftEntry, Personnel, AppData, PublishedRange, DailyProcessMap, ProcessDefinition, ShiftSwapRequest } from './types';
 import { Settings, Plus, Trash2, Save, ArrowUp, ArrowDown, UserCog, Users, ArrowRightLeft, AlertCircle, AlertTriangle, CheckCircle2, Edit, Calendar as CalendarIcon, List, Table as TableIcon, Check, Lock, X, KeyRound, CalendarPlus, Crown, LogOut, ShieldCheck, Palette, Cloud, CloudUpload, Wifi, RefreshCw, UserPlus, Sun, Moon, Sparkles, FlaskConical, Server, SlidersHorizontal } from 'lucide-react';
 import { getTodayPersianParts, getDayNameForJalali, toPersianDigits, getNextJalaliDate } from './utils/persianDate';
 import { getNextPersonnelColor, getPersonColor, ensureUniquePersonnelColors, upgradeToVibrantPersonnel } from './utils/personnelColors';
 import { subscribeToCloudRoster, saveCloudRoster, resetCloudRoster, subscribeSyncStatus, SyncStatusDetails, getSyncApiBase, setLocalScheduleFingerprint, fetchLatestCloudRosterNow, CloudRosterState, getScheduleHash, LEGACY_STALE_SCHEDULE_HASH, hasPendingCloudSync } from './utils/firebase';
 import { unifyPersonnelAndShifts } from './utils/customFormatHandler';
 import { DEFAULT_PROCESS_DEFINITIONS, generateFullBioprocessCampaign } from './utils/bioprocessData';
-import { dispatchScheduleChangeNotifications } from './utils/shiftNotifications';
+import { dispatchScheduleChangeNotifications, dispatchSwapRequestNotifications, getCoveredShiftKeysFromApprovedSwaps } from './utils/shiftNotifications';
 import { checkAssignmentConflicts, scanScheduleConflicts, getConflictCellKey, ShiftConflict } from './utils/shiftConflicts';
+import { applySwapRequestToSchedule } from './utils/shiftConflictGuard';
 
 const MONTHS = [
     { name: 'فروردین', code: '01' },
@@ -48,6 +50,7 @@ const STORAGE_KEYS = {
   DAILY_PROCESSES: 'shiftflow_daily_processes_v2',
   PROCESS_DEFINITIONS: 'shiftflow_process_definitions_v2',
   SHOW_PROCESS_SCHEDULE: 'shiftflow_show_process_schedule_v2',
+  SWAP_REQUESTS: 'shiftflow_swap_requests_v1',
   SETTINGS_SUBTAB: 'shiftflow_settings_subtab_v2',
   UPDATED_AT: 'shiftflow_updated_at'
 };
@@ -292,6 +295,20 @@ const App: React.FC = () => {
     }
   });
 
+  // --- SHIFT SWAP REQUESTS STATE (Staff submit -> Manager 1-click approve) ---
+  const [swapRequests, setSwapRequests] = useState<ShiftSwapRequest[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.SWAP_REQUESTS);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  });
+
   // Staged Preview Mode flag & live refs so async/debounced cloud writes never read stale closures
   const [isStagingPreview, setIsStagingPreview] = useState(false);
   const isStagingPreviewRef = useRef(false);
@@ -307,6 +324,8 @@ const App: React.FC = () => {
   const dailyProcessesRef = useRef<DailyProcessMap>(dailyProcesses);
   const processDefinitionsRef = useRef<ProcessDefinition[]>(processDefinitions);
   const showProcessScheduleRef = useRef<boolean>(showProcessSchedule);
+  const swapRequestsRef = useRef<ShiftSwapRequest[]>(swapRequests);
+  const isOwnerRef = useRef<boolean>(isOwner);
 
   useEffect(() => { scheduleRef.current = schedule; }, [schedule]);
   useEffect(() => { personnelListRef.current = personnelList; }, [personnelList]);
@@ -316,6 +335,8 @@ const App: React.FC = () => {
   useEffect(() => { dailyProcessesRef.current = dailyProcesses; }, [dailyProcesses]);
   useEffect(() => { processDefinitionsRef.current = processDefinitions; }, [processDefinitions]);
   useEffect(() => { showProcessScheduleRef.current = showProcessSchedule; }, [showProcessSchedule]);
+  useEffect(() => { swapRequestsRef.current = swapRequests; }, [swapRequests]);
+  useEffect(() => { isOwnerRef.current = isOwner; }, [isOwner]);
   useEffect(() => { isStagingPreviewRef.current = isStagingPreview; }, [isStagingPreview]);
 
   useEffect(() => {
@@ -335,6 +356,7 @@ const App: React.FC = () => {
     const nextDailyProcesses = overrides.dailyProcesses ?? dailyProcessesRef.current;
     const nextProcessDefs = overrides.processDefinitions ?? processDefinitionsRef.current;
     const nextShowProcess = overrides.showProcessSchedule !== undefined ? overrides.showProcessSchedule : showProcessScheduleRef.current;
+    const nextSwapRequests = overrides.swapRequests ?? swapRequestsRef.current;
     const timestamp = updatedAtIso || new Date().toISOString();
 
     try {
@@ -350,6 +372,7 @@ const App: React.FC = () => {
       localStorage.setItem(STORAGE_KEYS.DAILY_PROCESSES, JSON.stringify(nextDailyProcesses));
       localStorage.setItem(STORAGE_KEYS.PROCESS_DEFINITIONS, JSON.stringify(nextProcessDefs));
       localStorage.setItem(STORAGE_KEYS.SHOW_PROCESS_SCHEDULE, String(nextShowProcess));
+      localStorage.setItem(STORAGE_KEYS.SWAP_REQUESTS, JSON.stringify(nextSwapRequests));
       localStorage.setItem(STORAGE_KEYS.UPDATED_AT, timestamp);
     } catch (e) {
       console.error('LocalStorage persist error:', e);
@@ -365,6 +388,7 @@ const App: React.FC = () => {
     dailyProcesses: overrides.dailyProcesses ?? dailyProcessesRef.current,
     processDefinitions: overrides.processDefinitions ?? processDefinitionsRef.current,
     showProcessSchedule: overrides.showProcessSchedule !== undefined ? overrides.showProcessSchedule : showProcessScheduleRef.current,
+    swapRequests: overrides.swapRequests ?? swapRequestsRef.current,
     _userEdited: true,
     _scheduleEdited: Boolean(overrides.schedule !== undefined || overrides._scheduleEdited || hasUserEditedScheduleRef.current),
   });
@@ -603,6 +627,18 @@ const App: React.FC = () => {
       }
       const cloudData = await fetchLatestCloudRosterNow();
       if (cloudData) {
+        let coveredSwapKeys: Set<string> | undefined;
+        if (Array.isArray(cloudData.swapRequests)) {
+          const prevSwapReqs = swapRequestsRef.current;
+          coveredSwapKeys = getCoveredShiftKeysFromApprovedSwaps(prevSwapReqs, cloudData.swapRequests);
+          dispatchSwapRequestNotifications(prevSwapReqs, cloudData.swapRequests, {
+            personnelList: personnelListRef.current,
+            schedule: scheduleRef.current,
+            isOwner: isOwnerRef.current,
+          });
+          swapRequestsRef.current = cloudData.swapRequests;
+          setSwapRequests(cloudData.swapRequests);
+        }
         if (cloudData.schedule && Array.isArray(cloudData.schedule) && cloudData.schedule.length > 0) {
           const non1404 = cloudData.schedule.filter(s => !s.date.startsWith('1404'));
           const cleanSchedule = non1404.length > 0 ? non1404 : SCHEDULE_DATA;
@@ -626,7 +662,11 @@ const App: React.FC = () => {
             : personnelListRef.current;
           const { updated } = upgradeToVibrantPersonnel(cloudPersonnel);
           const { unifiedShifts, unifiedPersonnel } = unifyPersonnelAndShifts(normalizedSchedule, updated, updated);
-          dispatchScheduleChangeNotifications(scheduleRef.current, unifiedShifts);
+          dispatchScheduleChangeNotifications(scheduleRef.current, unifiedShifts, {
+            personnelList: unifiedPersonnel,
+            isOwner: isOwnerRef.current,
+            skipShiftKeys: coveredSwapKeys,
+          });
           setLocalScheduleFingerprint(unifiedShifts);
           scheduleRef.current = unifiedShifts;
           personnelListRef.current = unifiedPersonnel;
@@ -717,6 +757,24 @@ const App: React.FC = () => {
         }
         isRemoteUpdateRef.current = true;
 
+        let coveredSwapKeys: Set<string> | undefined;
+        if (Array.isArray(cloudData.swapRequests)) {
+          const prevSwapReqs = swapRequestsRef.current;
+          coveredSwapKeys = getCoveredShiftKeysFromApprovedSwaps(prevSwapReqs, cloudData.swapRequests);
+          dispatchSwapRequestNotifications(prevSwapReqs, cloudData.swapRequests, {
+            personnelList: personnelListRef.current,
+            schedule: scheduleRef.current,
+            isOwner: isOwnerRef.current,
+          });
+          swapRequestsRef.current = cloudData.swapRequests;
+          setSwapRequests(cloudData.swapRequests);
+          try {
+            localStorage.setItem(STORAGE_KEYS.SWAP_REQUESTS, JSON.stringify(cloudData.swapRequests));
+          } catch (e) {
+            console.error('LocalStorage error', e);
+          }
+        }
+
         if (cloudData.schedule && Array.isArray(cloudData.schedule) && cloudData.schedule.length > 0) {
           const non1404 = cloudData.schedule.filter(s => !s.date.startsWith('1404'));
           const cleanSchedule = non1404.length > 0 ? non1404 : SCHEDULE_DATA;
@@ -744,7 +802,11 @@ const App: React.FC = () => {
           const { updated } = upgradeToVibrantPersonnel(cloudPersonnel);
           const { unifiedShifts, unifiedPersonnel } = unifyPersonnelAndShifts(normalizedSchedule, updated, updated);
           if (hasCloudHydratedRef.current || hasInitialCachedScheduleRef.current) {
-            dispatchScheduleChangeNotifications(scheduleRef.current, unifiedShifts);
+            dispatchScheduleChangeNotifications(scheduleRef.current, unifiedShifts, {
+              personnelList: unifiedPersonnel,
+              isOwner: isOwnerRef.current,
+              skipShiftKeys: coveredSwapKeys,
+            });
           }
           setLocalScheduleFingerprint(unifiedShifts);
           scheduleRef.current = unifiedShifts;
@@ -873,7 +935,7 @@ const App: React.FC = () => {
       return;
     }
     persistAllToLocalStorage();
-  }, [schedule, personnelList, unlockedMonths, publishedRange, dailyProcesses, processDefinitions, showProcessSchedule, adminPassword, isStagingPreview]);
+  }, [schedule, personnelList, unlockedMonths, publishedRange, dailyProcesses, processDefinitions, showProcessSchedule, swapRequests, adminPassword, isStagingPreview]);
 
   // --- MANUAL SAVE & APPLY CHANGES (SETTINGS) ---
   const [isSavingChanges, setIsSavingChanges] = useState(false);
@@ -1626,9 +1688,189 @@ const App: React.FC = () => {
       );
     }
 
-    dispatchScheduleChangeNotifications(prev, newSched);
+    dispatchScheduleChangeNotifications(prev, newSched, {
+      personnelList: personnelListRef.current,
+      isOwner: isOwnerRef.current,
+    });
     syncUpdatedSchedule(newSched);
     setSchedule(newSched);
+  };
+
+  // --- SHIFT SWAP REQUEST HANDLERS (Staff Submit -> Strictly Manager 1-Click Approval) ---
+  const handleCreateSwapRequest = (
+    reqInput: Omit<ShiftSwapRequest, 'id' | 'createdAt' | 'status'>
+  ) => {
+    hasUserEditedRef.current = true;
+    const prevRequests = swapRequestsRef.current;
+    const newReq: ShiftSwapRequest = {
+      ...reqInput,
+      id: `swap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    const nextRequests = [newReq, ...prevRequests].slice(0, 100);
+    swapRequestsRef.current = nextRequests;
+    setSwapRequests(nextRequests);
+
+    // Notify manager immediately if active on this device
+    dispatchSwapRequestNotifications(prevRequests, nextRequests, {
+      personnelList: personnelListRef.current,
+      schedule: scheduleRef.current,
+      isOwner: isOwnerRef.current,
+    });
+
+    pushRosterChangeToCloud(
+      { swapRequests: nextRequests },
+      {
+        successMessage: `درخواست جابه‌جایی شیفت ${reqInput.requesterName} ثبت شد و برای تأیید مدیر ارسال گردید.`,
+        errorMessage: 'درخواست در مرورگر ثبت شد اما ارسال به سرور ابری ناموفق بود؛ به محض اتصال همگام‌سازی می‌شود.',
+      }
+    );
+  };
+
+  const handleApproveSwapRequest = (
+    req: ShiftSwapRequest,
+    reviewerName: string
+  ): SwapActionResult => {
+    // Strict Manager-only guard (فقط با تأیید مدیر)
+    if (!isOwnerRef.current) {
+      return { ok: false, error: 'فقط مدیر سیستم مجاز به تأیید درخواست جابه‌جایی است.' };
+    }
+
+    const prevSchedule = scheduleRef.current;
+    const { nextSchedule, applied, error } = applySwapRequestToSchedule(prevSchedule, req);
+    if (!applied) {
+      return {
+        ok: false,
+        error: error || 'شیفت مورد نظر در جدول پیدا نشد یا قبلاً تغییر کرده است.',
+      };
+    }
+
+    hasUserEditedRef.current = true;
+    hasUserEditedScheduleRef.current = true;
+
+    const prevRequests = swapRequestsRef.current;
+    const reviewedAt = new Date().toISOString();
+    const nextRequests = prevRequests.map((item) =>
+      item.id === req.id
+        ? {
+            ...item,
+            status: 'approved' as const,
+            reviewedAt,
+            reviewedBy: reviewerName || 'مدیر سیستم',
+          }
+        : item
+    );
+
+    setLocalScheduleFingerprint(nextSchedule);
+    scheduleRef.current = nextSchedule;
+    swapRequestsRef.current = nextRequests;
+    setSchedule(nextSchedule);
+    setSwapRequests(nextRequests);
+
+    // Trigger local notifications if manager is also an involved user;
+    // remote devices of BOTH requester & target receive immediate alerts on cloud sync
+    const coveredKeys = getCoveredShiftKeysFromApprovedSwaps(prevRequests, nextRequests);
+    dispatchSwapRequestNotifications(prevRequests, nextRequests, {
+      personnelList: personnelListRef.current,
+      schedule: nextSchedule,
+      isOwner: isOwnerRef.current,
+    });
+    dispatchScheduleChangeNotifications(prevSchedule, nextSchedule, {
+      personnelList: personnelListRef.current,
+      isOwner: isOwnerRef.current,
+      skipShiftKeys: coveredKeys,
+    });
+
+    pushRosterChangeToCloud(
+      {
+        schedule: nextSchedule,
+        swapRequests: nextRequests,
+        _scheduleEdited: true,
+      },
+      {
+        successMessage: `درخواست جابه‌جایی ${req.requesterName} و ${req.targetPersonName} تأیید شد، جدول خودکار آپدیت گردید و اعلان برای هر دو کارشناس ارسال شد.`,
+        errorMessage: 'جابه‌جایی در حافظه محلی اعمال شد اما همگام‌سازی ابری ناموفق بود.',
+      }
+    );
+
+    return { ok: true };
+  };
+
+  const handleRejectSwapRequest = (reqId: string, reviewerName: string, note?: string) => {
+    if (!isOwnerRef.current) return;
+    hasUserEditedRef.current = true;
+
+    const prevRequests = swapRequestsRef.current;
+    const reviewedAt = new Date().toISOString();
+    const nextRequests = prevRequests.map((item) =>
+      item.id === reqId
+        ? {
+            ...item,
+            status: 'rejected' as const,
+            reviewedAt,
+            reviewedBy: reviewerName || 'مدیر سیستم',
+            ...(note ? { reviewNote: note } : {}),
+          }
+        : item
+    );
+
+    swapRequestsRef.current = nextRequests;
+    setSwapRequests(nextRequests);
+
+    dispatchSwapRequestNotifications(prevRequests, nextRequests, {
+      personnelList: personnelListRef.current,
+      schedule: scheduleRef.current,
+      isOwner: isOwnerRef.current,
+    });
+
+    pushRosterChangeToCloud(
+      { swapRequests: nextRequests },
+      {
+        successMessage: 'درخواست جابه‌جایی رد شد و نتیجه برای کارشناس ثبت گردید.',
+        errorMessage: 'تغییر وضعیت در حافظه محلی ذخیره شد اما ارسال به سرور ناموفق بود.',
+      }
+    );
+  };
+
+  const handleCancelSwapRequest = (reqId: string) => {
+    hasUserEditedRef.current = true;
+    const prevRequests = swapRequestsRef.current;
+    const nextRequests = prevRequests.map((item) =>
+      item.id === reqId && item.status === 'pending'
+        ? {
+            ...item,
+            status: 'cancelled' as const,
+            reviewedAt: new Date().toISOString(),
+          }
+        : item
+    );
+    swapRequestsRef.current = nextRequests;
+    setSwapRequests(nextRequests);
+
+    pushRosterChangeToCloud(
+      { swapRequests: nextRequests },
+      {
+        successMessage: 'درخواست جابه‌جایی لغو شد.',
+        errorMessage: 'لغو درخواست در حافظه محلی ذخیره شد اما ارسال به سرور ناموفق بود.',
+      }
+    );
+  };
+
+  const handleClearResolvedSwapRequests = () => {
+    if (!isOwnerRef.current) return;
+    hasUserEditedRef.current = true;
+    const nextRequests = swapRequestsRef.current.filter((item) => item.status === 'pending');
+    swapRequestsRef.current = nextRequests;
+    setSwapRequests(nextRequests);
+
+    pushRosterChangeToCloud(
+      { swapRequests: nextRequests },
+      {
+        successMessage: 'درخواست‌های بررسی‌شده پاکسازی شدند.',
+        errorMessage: 'پاکسازی در حافظه محلی ذخیره شد اما ارسال به سرور ناموفق بود.',
+      }
+    );
   };
 
   const handleAddExtraPerson = (
@@ -2094,6 +2336,7 @@ const App: React.FC = () => {
               dailyProcessesRef.current = defaultDaily;
               processDefinitionsRef.current = DEFAULT_PROCESS_DEFINITIONS;
               showProcessScheduleRef.current = true;
+              swapRequestsRef.current = [];
 
               setSchedule(SCHEDULE_DATA);
               setPersonnelList(INITIAL_STAFF);
@@ -2103,6 +2346,7 @@ const App: React.FC = () => {
               setDailyProcesses(defaultDaily);
               setProcessDefinitions(DEFAULT_PROCESS_DEFINITIONS);
               setShowProcessSchedule(true);
+              setSwapRequests([]);
 
               try {
                 await resetCloudRoster({
@@ -2114,6 +2358,7 @@ const App: React.FC = () => {
                   dailyProcesses: defaultDaily,
                   processDefinitions: DEFAULT_PROCESS_DEFINITIONS,
                   showProcessSchedule: true,
+                  swapRequests: [],
                   updatedAt: resetTimestamp,
                 });
               } catch (e) {
@@ -2133,6 +2378,7 @@ const App: React.FC = () => {
                 localStorage.setItem(STORAGE_KEYS.DAILY_PROCESSES, JSON.stringify(defaultDaily));
                 localStorage.setItem(STORAGE_KEYS.PROCESS_DEFINITIONS, JSON.stringify(DEFAULT_PROCESS_DEFINITIONS));
                 localStorage.setItem(STORAGE_KEYS.SHOW_PROCESS_SCHEDULE, 'true');
+                localStorage.setItem(STORAGE_KEYS.SWAP_REQUESTS, JSON.stringify([]));
                 localStorage.setItem(STORAGE_KEYS.UPDATED_AT, resetTimestamp);
               } catch (e) {
                 console.error('Failed to clean localStorage on reset:', e);
@@ -2386,11 +2632,30 @@ const App: React.FC = () => {
               {/* Android / Mobile App Latest Release Button (Icon-only on mobile) */}
               <PWAInstallButton schedule={schedule} />
 
+              {/* Shift Swap Request & Manager 1-Click Approval Button */}
+              <ShiftSwapButton
+                schedule={schedule}
+                personnelList={personnelList}
+                shiftWorkers={shiftWorkers}
+                swapRequests={swapRequests}
+                isOwner={isOwner}
+                onOpenOwnerLogin={() => {
+                  setIntendedTab('dashboard');
+                  setIsPasswordModalOpen(true);
+                }}
+                onCreateSwapRequest={handleCreateSwapRequest}
+                onApproveSwapRequest={handleApproveSwapRequest}
+                onRejectSwapRequest={handleRejectSwapRequest}
+                onCancelSwapRequest={handleCancelSwapRequest}
+                onClearResolvedSwapRequests={handleClearResolvedSwapRequests}
+              />
+
               {/* User Settings & Smart Shift Notification Center (For All Users) */}
               <UserSettingsButton
                 schedule={schedule}
                 personnelList={personnelList}
                 dailyProcesses={dailyProcesses}
+                swapRequests={swapRequests}
                 currentMonthName={currentMonth.name}
                 currentYear={currentYear}
                 currentMonthCode={currentMonth.code}

@@ -174,6 +174,28 @@ export interface DashboardProps {
   showProcessSchedule?: boolean;
 }
 
+export type SwapRequestType = 'mutual_swap' | 'handover';
+export type SwapRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+
+export interface ShiftSwapRequest {
+  id: string;
+  requesterName: string;
+  targetPersonName: string;
+  requestType: SwapRequestType;
+  sourceDate: string; // Persian date string YYYY/MM/DD
+  sourceDayName: string;
+  sourceShiftType: 'Day' | 'Night';
+  targetDate?: string; // Required for mutual_swap
+  targetDayName?: string;
+  targetShiftType?: 'Day' | 'Night';
+  reason?: string;
+  status: SwapRequestStatus;
+  createdAt: string; // ISO timestamp
+  reviewedAt?: string; // ISO timestamp
+  reviewedBy?: string;
+  reviewNote?: string;
+}
+
 export interface AppData {
   schedule: ShiftEntry[];
   personnel: Personnel[];
@@ -182,4 +204,5 @@ export interface AppData {
   dailyProcesses?: DailyProcessMap;
   processDefinitions?: ProcessDefinition[];
   showProcessSchedule?: boolean;
+  swapRequests?: ShiftSwapRequest[];
 }
