@@ -2038,15 +2038,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                         originalName={entry.originalDayShiftPerson}
                                     />
                                   </div>
-                                  {dayConflicts.length > 0 && (
-                                    <span
-                                      title={dayConflicts.map(c => c.message).join('\n')}
-                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-700 border border-rose-200 text-[9.5px] font-black shrink-0"
-                                    >
-                                      <AlertTriangle size={11} className="shrink-0" />
-                                      <span>{dayConflicts[0].shortLabel}</span>
-                                    </span>
-                                  )}
                                   {isOwner && (
                                     <div className="flex items-center gap-0.5 shrink-0 opacity-70 group-hover/day:opacity-100 transition">
                                       <button
@@ -2084,6 +2075,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                     </div>
                                   )}
                                 </div>
+                                {dayConflicts.length > 0 && (
+                                  <div
+                                    title={dayConflicts.map(c => c.message).join('\n')}
+                                    className="mt-1 flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100/90 text-rose-700 border border-rose-200/90 text-[10px] font-bold leading-snug"
+                                  >
+                                    <AlertTriangle size={11} className="shrink-0 text-rose-600" />
+                                    <span className="truncate">
+                                      {dayConflicts[0].shortLabel}
+                                      {dayConflicts.length > 1 ? ` (+${toPersianDigits(dayConflicts.length - 1)})` : ''}
+                                    </span>
+                                  </div>
+                                )}
                                 {entry.extraDayPersons && entry.extraDayPersons.length > 0 && (
                                   <div className={`mt-1 pt-1 border-t border-orange-100/90 ${
                                     entry.extraDayPersons.length === 2 
@@ -2180,15 +2183,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                         originalName={entry.originalNightShiftPerson}
                                     />
                                   </div>
-                                  {nightConflicts.length > 0 && (
-                                    <span
-                                      title={nightConflicts.map(c => c.message).join('\n')}
-                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-700 border border-rose-200 text-[9.5px] font-black shrink-0"
-                                    >
-                                      <AlertTriangle size={11} className="shrink-0" />
-                                      <span>{nightConflicts[0].shortLabel}</span>
-                                    </span>
-                                  )}
                                   {isOwner && (
                                     <div className="flex items-center gap-0.5 shrink-0 opacity-70 group-hover/night:opacity-100 transition">
                                       <button
@@ -2226,6 +2220,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
                                     </div>
                                   )}
                                 </div>
+                                {nightConflicts.length > 0 && (
+                                  <div
+                                    title={nightConflicts.map(c => c.message).join('\n')}
+                                    className="mt-1 flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100/90 text-rose-700 border border-rose-200/90 text-[10px] font-bold leading-snug"
+                                  >
+                                    <AlertTriangle size={11} className="shrink-0 text-rose-600" />
+                                    <span className="truncate">
+                                      {nightConflicts[0].shortLabel}
+                                      {nightConflicts.length > 1 ? ` (+${toPersianDigits(nightConflicts.length - 1)})` : ''}
+                                    </span>
+                                  </div>
+                                )}
                                 {entry.extraNightPersons && entry.extraNightPersons.length > 0 && (
                                   <div className={`mt-1 pt-1 border-t border-indigo-100/90 ${
                                     entry.extraNightPersons.length === 2 

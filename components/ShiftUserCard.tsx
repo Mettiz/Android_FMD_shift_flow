@@ -87,7 +87,10 @@ export const ShiftUserCard: React.FC<ShiftUserCardProps> = ({
       {/* Details */}
       <div className="flex flex-col items-start z-10 min-w-0 flex-1">
         <div className="flex items-center gap-1.5 flex-wrap w-full">
-          <span className={`${isCompact ? 'text-xs' : 'text-[13px] sm:text-sm'} font-extrabold tracking-tight truncate text-right`}>
+          <span
+            title={displayName}
+            className={`${isCompact ? 'text-xs' : 'text-[13px] sm:text-sm'} font-extrabold tracking-tight leading-snug text-right break-words`}
+          >
             {displayName}
           </span>
           {badgeLabel && (
