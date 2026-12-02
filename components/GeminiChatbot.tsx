@@ -1,1287 +1,1162 @@
-/**
- * Gemini Multi-turn Chatbot & Intelligent Shift Scheduler Component for ShiftFlow
- * Provides natural-language & visual constraint-based shift scheduling with fairness optimization,
- * plus bioprocess engineering assistance.
- */
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Sparkles,
-  Send,
-  X,
-  Trash2,
+  AlertCircle,
+  ArrowDown,
   Bot,
-  User,
-  Minimize2,
-  Maximize2,
-  Cpu,
-  Scale,
-  CalendarCheck,
-  CheckCircle2,
-  SlidersHorizontal,
-  MessageSquare,
-  Plus,
+  Check,
   ChevronDown,
-  ChevronUp,
-  Eye,
-  RotateCcw
+  Copy,
+  Database,
+  Maximize2,
+  Minimize2,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  Sparkles,
+  Square,
+  User,
+  X,
 } from 'lucide-react';
-import { ShiftEntry, Personnel } from '../types';
-import {
-  ShiftConstraintRule,
-  ConstraintType,
-  ConstrainedScheduleResult,
-  WEEK_DAYS,
-  PERSIAN_MONTH_MAP,
-  parsePersianShiftRequest,
-  generateConstrainedMonth,
-  buildConstraintDescription,
-  applyInteractiveChatModification
-} from '../utils/scheduler';
+import { DailyProcessMap, Personnel, ShiftEntry, ShiftSwapRequest } from '../types';
+import { buildLiveScheduleContext } from '../utils/geminiLiveContext';
 import { toPersianDigits } from '../utils/persianDate';
+
+export type GeminiModelMode =
+  | 'auto'
+  | 'hydrogen-high'
+  | 'gemini-4-hydrogen'
+  | 'gemini-3.1-flash-lite';
+
+export type GeminiPersonaRoleId =
+  | 'operations_chief'
+  | 'shift_analyst'
+  | 'bioprocess_advisor';
 
 interface ChatMessage {
   id: string;
-  role: 'user' | 'assistant';
+  role: 'user' | 'model';
   content: string;
   timestamp: string;
   modelUsed?: string;
-  generatedPlan?: ConstrainedScheduleResult;
-  isApplied?: boolean;
+  tierLabel?: string;
+  isStreaming?: boolean;
+  error?: string;
 }
 
-const DEFAULT_TEAM_CONSTRAINTS: ShiftConstraintRule[] = [
-  {
-    id: 'default-fallah-sat',
-    personName: 'مهندس سلیمان فلاح',
-    type: 'present_on_days',
-    weekdays: ['شنبه'],
-    description: 'حضور روزانه مهندس سلیمان فلاح در روزهای شنبه (عدم شیفت در جمعه شب و شنبه شب)'
-  },
-  {
-    id: 'default-akbari-nonight',
-    personName: 'مهندس اکبری',
-    type: 'no_night_on_days',
-    weekdays: ['یک‌شنبه', 'دوشنبه', 'سه‌شنبه'],
-    description: 'عدم شیفت شب برای مهندس اکبری در روزهای یک‌شنبه، دوشنبه، سه‌شنبه'
-  },
-  {
-    id: 'default-rahimi-nonight',
-    personName: 'آقای رحیمی',
-    type: 'no_night_on_days',
-    weekdays: ['یک‌شنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه'],
-    description: 'عدم شیفت شب برای آقای رحیمی در روزهای یک‌شنبه، دوشنبه، سه‌شنبه، چهارشنبه'
-  },
-  {
-    id: 'default-heidari-nonight',
-    personName: 'مهندس حیدری',
-    type: 'no_night_on_days',
-    weekdays: ['یک‌شنبه', 'دوشنبه', 'چهارشنبه'],
-    description: 'عدم شیفت شب برای مهندس حیدری در روزهای یک‌شنبه، دوشنبه، چهارشنبه'
-  },
-  {
-    id: 'default-heidari-tue-aux',
-    personName: 'مهندس حیدری',
-    type: 'auxiliary_night_on_days',
-    weekdays: ['سه‌شنبه'],
-    description: 'کمکی شیفت شب (نفر دوم شب) برای مهندس حیدری در روزهای سه‌شنبه'
-  },
-  {
-    id: 'default-heidari-mon-present',
-    personName: 'مهندس حیدری',
-    type: 'present_on_days',
-    weekdays: ['دوشنبه'],
-    description: 'حضور روزانه مهندس حیدری در روزهای دوشنبه (عدم شیفت در یک‌شنبه شب و دوشنبه شب)'
-  }
-];
-
-const PRESET_PROMPTS = [
-  {
-    label: '📅 چیدمان آبان با ملاحظات کامل تیم (فلاح، اکبری، رحیمی، حیدری)',
-    text: `حیدری رو قرار شد سه شنبه شب ها فقط کمکی بذاره ، میخوام دوشنبه ها روزها حضور داشته باشه، تو شیفتای شب پنجشنبه و جمعه و شنبه هم میتونیم ازش استفاده کنیم\nحضور روزانه مهندس سلیمان فلاح در روزهای شنبه (عدم شیفت در جمعه شب و شنبه شب)\nعدم شیفت شب برای مهندس اکبری در روزهای یک‌شنبه، دوشنبه، سه‌شنبه\nعدم شیفت شب برای آقای رحیمی در روزهای یک‌شنبه، دوشنبه، سه‌شنبه و چهارشنبه\nعدم شیفت شب برای مهندس حیدری در روزهای یک‌شنبه، دوشنبه و چهارشنبه`
-  },
-  {
-    label: '⚖️ چیدمان عادلانه همین ماه',
-    text: 'لطفاً شیفت‌های این ماه را با حداکثر عدالت و توازن ساعات وزنی بین کارشناسان بچین.'
-  },
-  {
-    label: '📊 تحلیل عدالت شیفت‌ها',
-    text: 'لطفاً وضعیت عدالت توزیع شیفت‌ها و ساعات وزنی پرسنل را بررسی کرده و راهکار بهبود ارائه دهید.'
-  },
-  {
-    label: '🧪 پروتکل CIP و SIP بیوراکتور',
-    text: 'پروتکل استاندارد آماده‌سازی مخازن و بیوراکتورها شامل CIP، تست فشار PHT و استریل با بخار SIP را توضیح دهید.'
-  }
-];
-
-interface GeminiChatbotProps {
-  onClose?: () => void;
-  schedule?: ShiftEntry[];
-  personnelList?: Personnel[];
-  currentYear?: number;
-  currentMonthCode?: string;
-  currentMonthName?: string;
-  isStagingPreview?: boolean;
-  onSavePreviewFinal?: () => void;
-  onCancelPreview?: () => void;
+export interface GeminiChatbotProps {
+  schedule: ShiftEntry[];
+  personnelList: Personnel[];
+  currentYear: number;
+  currentMonthCode: string;
+  currentMonthName: string;
+  dailyProcesses?: DailyProcessMap;
+  swapRequests?: ShiftSwapRequest[];
   openChatSignal?: number;
-  onApplyGeneratedMonth?: (
-    year: number,
-    monthCode: string,
-    monthSchedule: ShiftEntry[],
-    mode: 'apply' | 'preview'
-  ) => void;
+  onClose?: () => void;
+}
+
+const STORAGE_KEY_STATE = 'shiftflow_gemini_chatbot_v2';
+
+const MODEL_OPTIONS: Array<{
+  id: GeminiModelMode;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  {
+    id: 'auto',
+    label: 'خودکار (انتخاب هوشمند)',
+    shortLabel: 'خودکار',
+    description: 'تشخیص خودکار پیچیدگی بین Hydrogen و Flash-Lite',
+  },
+  {
+    id: 'hydrogen-high',
+    label: 'استدلال عمیق — Hydrogen High',
+    shortLabel: 'Hydrogen High',
+    description: 'تحلیل عمیق تداخل‌ها، عدالت شیفت و برنامه‌ریزی چندمتغیره',
+  },
+  {
+    id: 'gemini-4-hydrogen',
+    label: 'عمومی — Gemini 4 Hydrogen',
+    shortLabel: 'Hydrogen',
+    description: 'متعادل برای گفتگوی روزمره و گزارش‌های مدیریتی',
+  },
+  {
+    id: 'gemini-3.1-flash-lite',
+    label: 'سریع — Gemini 3.1 Flash-Lite',
+    shortLabel: 'Flash-Lite',
+    description: 'پاسخ فوق‌سریع برای استعلام‌های کوتاه و خلاصه‌ها',
+  },
+];
+
+const PERSONA_OPTIONS: Array<{
+  id: GeminiPersonaRoleId;
+  label: string;
+  summary: string;
+  quickPrompts: string[];
+}> = [
+  {
+    id: 'operations_chief',
+    label: 'دستیار جامع مدیریت',
+    summary: 'تحلیل هم‌زمان جدول شیفت، عدالت کاری، هشدارهای خستگی و پروسه‌های تولید ماه جاری.',
+    quickPrompts: [
+      'وضعیت کلی شیفت‌ها، تداخل‌ها و پروسه‌های این ماه را خلاصه و ارزیابی کن',
+      'آیا توزیع شیفت‌های شب و ساعات وزنی بین کارشناسان در این ماه عادلانه است؟',
+      'تمام هشدارهای تداخل و خستگی این ماه را بررسی کن و راهکار اصلاح پیشنهاد بده',
+      'درخواست‌های جابه‌جایی در انتظار تأیید را از نظر تداخل و عدالت تحلیل کن',
+    ],
+  },
+  {
+    id: 'shift_analyst',
+    label: 'تحلیل‌گر شیفت و عدالت',
+    summary: 'تمرکز تخصصی بر ساعات وزنی (ضریب ۱.۵ شب)، قوانین استراحت و بهینه‌سازی چیدمان.',
+    quickPrompts: [
+      'جدول مقایسه ساعات کاری و امتیاز وزنی کارشناسان این ماه را مرتب کن و نفر پرفشار را مشخص کن',
+      'کدام کارشناسان در این ماه شیفت‌های سنگین یا پشت‌سرهم دارند و چطور اصلاح شوند؟',
+      'برای جایگزینی در شیفت شب آینده، بهترین گزینه با کمترین فشار و بدون تداخل کیست؟',
+      'شیفت‌های روزهای تعطیل این ماه بین کارشناسان چطور تقسیم شده است؟',
+    ],
+  },
+  {
+    id: 'bioprocess_advisor',
+    label: 'مشاور پروسه‌های تولید (FMD)',
+    summary: 'تمرکز بر کشت سلول BHK-21، مخازن CIP/SIP، تلقیح سویه‌ها و تطبیق با نیروی شیفت.',
+    quickPrompts: [
+      'فهرست پروسه‌های فعال و پیش‌روی این ماه و گلوگاه‌های احتمالی را گزارش کن',
+      'تطابق روزهای دارای پروسه‌های حساس تولید با کارشناسان شیفت روز و شب را بررسی کن',
+      'نکات کلیدی کنترل ریسک در روزهای تلقیح ویروس و این‌اکتیویشن این ماه چیست؟',
+      'چک‌لیست پایش مخازن CIP/SIP و آماده‌سازی محیط کشت برای شیفت‌های پیش‌رو بده',
+    ],
+  },
+];
+
+function formatTimeFa(iso: string): string {
+  try {
+    const d = new Date(iso);
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return toPersianDigits(`${hh}:${mm}`);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Renders inline markdown (**bold**, `code`) safely as React nodes without innerHTML.
+ */
+function renderInlineText(text: string, keyPrefix: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+
+  while ((match = tokenRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**')) {
+      nodes.push(
+        <strong key={`${keyPrefix}-b-${idx++}`} className="font-extrabold text-slate-900">
+          {token.slice(2, -2)}
+        </strong>
+      );
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      nodes.push(
+        <code
+          key={`${keyPrefix}-c-${idx++}`}
+          dir="ltr"
+          className="inline-block px-1.5 py-0.5 mx-0.5 rounded bg-slate-200/80 text-slate-900 font-mono text-[11px]"
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    }
+    lastIndex = match.index + token.length;
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+
+  return nodes;
+}
+
+/**
+ * Safe lightweight Markdown renderer supporting headings, tables, lists, and fenced code blocks.
+ */
+function MarkdownMessageBody({ content }: { content: string }) {
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  const elements: React.ReactNode[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Fenced code block
+    if (line.trim().startsWith('```')) {
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      elements.push(
+        <pre
+          key={`code-${i}`}
+          dir="ltr"
+          className="my-2 p-2.5 rounded-lg bg-slate-900 text-slate-100 text-[11px] font-mono overflow-x-auto leading-relaxed"
+        >
+          <code>{codeLines.join('\n')}</code>
+        </pre>
+      );
+      continue;
+    }
+
+    // Markdown table
+    if (
+      line.trim().startsWith('|') &&
+      i + 1 < lines.length &&
+      /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
+    ) {
+      const parseRow = (rowLine: string) =>
+        rowLine
+          .trim()
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((cell) => cell.trim());
+
+      const headers = parseRow(line);
+      i += 2; // Skip header and divider
+      const bodyRows: string[][] = [];
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        bodyRows.push(parseRow(lines[i]));
+        i += 1;
+      }
+
+      elements.push(
+        <div key={`tbl-${i}`} className="my-2.5 overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <table className="w-full text-right text-[11.5px] border-collapse tabular-nums">
+            <thead>
+              <tr className="bg-slate-100 text-slate-800 border-b border-slate-200">
+                {headers.map((h, hIdx) => (
+                  <th key={hIdx} className="px-2.5 py-1.5 font-extrabold whitespace-nowrap">
+                    {renderInlineText(h, `th-${i}-${hIdx}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {bodyRows.map((row, rIdx) => (
+                <tr key={rIdx} className="hover:bg-slate-50/80">
+                  {row.map((cell, cIdx) => (
+                    <td key={cIdx} className="px-2.5 py-1.5 text-slate-700 align-top">
+                      {renderInlineText(cell, `td-${i}-${rIdx}-${cIdx}`)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
+
+    // Headings
+    const headingMatch = line.match(/^(#{1,3})\s+(.+)$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const cls =
+        level === 1
+          ? 'text-[14px] font-black text-slate-900 mt-3 mb-1.5'
+          : level === 2
+          ? 'text-[13.5px] font-extrabold text-slate-900 mt-2.5 mb-1'
+          : 'text-[13px] font-bold text-slate-800 mt-2 mb-1';
+      elements.push(
+        <div key={`h-${i}`} className={cls}>
+          {renderInlineText(headingMatch[2], `h-${i}`)}
+        </div>
+      );
+      i += 1;
+      continue;
+    }
+
+    // Unordered list
+    if (/^\s*[-*•]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*[-*•]\s+/, ''));
+        i += 1;
+      }
+      elements.push(
+        <ul key={`ul-${i}`} className="my-1.5 pr-4 space-y-1 list-disc marker:text-indigo-500">
+          {items.map((item, idx) => (
+            <li key={idx} className="leading-relaxed">
+              {renderInlineText(item, `uli-${i}-${idx}`)}
+            </li>
+          ))}
+        </ul>
+      );
+      continue;
+    }
+
+    // Ordered list (ASCII or Persian digits)
+    if (/^\s*[\d۰-۹]+[.)]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*[\d۰-۹]+[.)]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*[\d۰-۹]+[.)]\s+/, ''));
+        i += 1;
+      }
+      elements.push(
+        <ol key={`ol-${i}`} className="my-1.5 pr-4 space-y-1 list-decimal marker:text-indigo-600 marker:font-bold">
+          {items.map((item, idx) => (
+            <li key={idx} className="leading-relaxed">
+              {renderInlineText(item, `oli-${i}-${idx}`)}
+            </li>
+          ))}
+        </ol>
+      );
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^\s*---+\s*$/.test(line)) {
+      elements.push(<hr key={`hr-${i}`} className="my-2.5 border-slate-200" />);
+      i += 1;
+      continue;
+    }
+
+    // Blank line
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+
+    // Paragraph
+    elements.push(
+      <p key={`p-${i}`} className="my-1 leading-relaxed">
+        {renderInlineText(line, `p-${i}`)}
+      </p>
+    );
+    i += 1;
+  }
+
+  return <div className="space-y-0.5 text-[13px] text-slate-800 break-words">{elements}</div>;
 }
 
 export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
+  schedule,
+  personnelList,
+  currentYear,
+  currentMonthCode,
+  currentMonthName,
+  dailyProcesses,
+  swapRequests,
+  openChatSignal,
   onClose,
-  schedule = [],
-  personnelList = [],
-  currentYear = 1405,
-  currentMonthCode = '08',
-  currentMonthName = 'آبان',
-  isStagingPreview = false,
-  onSavePreviewFinal,
-  onCancelPreview,
-  openChatSignal = 0,
-  onApplyGeneratedMonth
 }) => {
-  const [isOpen, setIsOpen] = useState(false);
-  const [isMinimized, setIsMinimized] = useState(false);
-  const [activeView, setActiveView] = useState<'chat' | 'planner'>('chat');
-  const [inputText, setInputText] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [selectedComplexity, setSelectedComplexity] = useState<'general' | 'fast'>('general');
-  const [expandedPlanId, setExpandedPlanId] = useState<string | null>(null);
-  const chatInputRef = useRef<HTMLInputElement>(null);
+  // Restore persisted settings & conversation
+  const initialPersisted = useMemo(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_STATE);
+      if (!raw) return null;
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }, []);
 
+  const [isOpen, setIsOpen] = useState<boolean>(false);
+  const [isExpanded, setIsExpanded] = useState<boolean>(false);
+  const [modelMode, setModelMode] = useState<GeminiModelMode>(
+    initialPersisted?.modelMode || 'auto'
+  );
+  const [roleId, setRoleId] = useState<GeminiPersonaRoleId>(
+    initialPersisted?.roleId || 'operations_chief'
+  );
+  const [useLiveContext, setUseLiveContext] = useState<boolean>(
+    initialPersisted?.useLiveContext !== undefined ? Boolean(initialPersisted.useLiveContext) : true
+  );
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    const saved = initialPersisted?.messages;
+    if (!Array.isArray(saved)) return [];
+    return saved
+      .filter((m: any) => m && (m.role === 'user' || m.role === 'model') && typeof m.content === 'string')
+      .map((m: any) => ({ ...m, isStreaming: false }))
+      .slice(-40);
+  });
+
+  const [inputValue, setInputValue] = useState<string>('');
+  const [isStreaming, setIsStreaming] = useState<boolean>(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState<boolean>(false);
+
+  const threadRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const shouldAutoScrollRef = useRef<boolean>(true);
+  const lastSignalRef = useRef<number | undefined>(openChatSignal);
+
+  // Open window when external openChatSignal increments
   useEffect(() => {
-    if (openChatSignal > 0) {
-      setIsOpen(true);
-      setIsMinimized(false);
-      setActiveView('chat');
-      setTimeout(() => chatInputRef.current?.focus(), 100);
+    if (openChatSignal !== undefined && openChatSignal !== lastSignalRef.current) {
+      lastSignalRef.current = openChatSignal;
+      if (openChatSignal > 0) {
+        setIsOpen(true);
+      }
     }
   }, [openChatSignal]);
 
-  // Visual Planner State
-  const shiftWorkers = useMemo(
-    () => personnelList.filter(p => p.isActive && p.roles.includes('Shift')).map(p => p.name),
-    [personnelList]
-  );
-  const supervisors = useMemo(
-    () => personnelList.filter(p => p.isActive && p.roles.includes('Supervisor')).map(p => p.name),
-    [personnelList]
-  );
-
-  const [builderMonthCode, setBuilderMonthCode] = useState<string>(() => {
-    try {
-      const saved = localStorage.getItem('shiftflow_ai_builder_month');
-      if (saved && saved !== '05') return saved;
-    } catch {
-      // ignore storage errors
-    }
-    return currentMonthCode && currentMonthCode !== '05' ? currentMonthCode : '08';
-  });
-  const [builderYear, setBuilderYear] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem('shiftflow_ai_builder_year');
-      if (saved) return parseInt(saved, 10) || 1405;
-    } catch {
-      // ignore storage errors
-    }
-    return currentYear || 1405;
-  });
-  const [builderPerson, setBuilderPerson] = useState<string>('');
-  const [builderRuleType, setBuilderRuleType] = useState<ConstraintType>('present_on_days');
-  const [builderWeekdays, setBuilderWeekdays] = useState<string[]>(['شنبه']);
-  const [customConstraints, setCustomConstraints] = useState<ShiftConstraintRule[]>(() => {
-    try {
-      const saved = localStorage.getItem('shiftflow_ai_custom_constraints_v2');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {
-      // ignore
-    }
-    return DEFAULT_TEAM_CONSTRAINTS;
-  });
-
+  // Persist messages & preferences cleanly when not actively streaming
   useEffect(() => {
-    if (shiftWorkers.length > 0 && !builderPerson) {
-      setBuilderPerson(shiftWorkers[0]);
-    }
-  }, [shiftWorkers, builderPerson]);
-
-  useEffect(() => {
-    if (currentMonthCode && currentMonthCode !== '05') {
-      setBuilderMonthCode(currentMonthCode);
-    }
-  }, [currentMonthCode]);
-
-  const handleChangeBuilderMonth = (code: string) => {
-    setBuilderMonthCode(code);
+    if (isStreaming) return;
     try {
-      localStorage.setItem('shiftflow_ai_builder_month', code);
+      const toSave = {
+        modelMode,
+        roleId,
+        useLiveContext,
+        messages: messages.slice(-40).map((m) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          timestamp: m.timestamp,
+          modelUsed: m.modelUsed,
+          tierLabel: m.tierLabel,
+          error: m.error,
+        })),
+      };
+      localStorage.setItem(STORAGE_KEY_STATE, JSON.stringify(toSave));
     } catch {
-      // ignore
+      // Ignore storage quota errors
     }
-  };
+  }, [messages, modelMode, roleId, useLiveContext, isStreaming]);
 
-  const handleChangeBuilderYear = (yr: number) => {
-    setBuilderYear(yr);
-    try {
-      localStorage.setItem('shiftflow_ai_builder_year', String(yr));
-    } catch {
-      // ignore
-    }
-  };
-
+  // Abort active stream on unmount
   useEffect(() => {
-    try {
-      localStorage.setItem('shiftflow_ai_custom_constraints_v2', JSON.stringify(customConstraints));
-    } catch {
-      // ignore
-    }
-  }, [customConstraints]);
-
-  // Close window on Escape key
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen) {
-        setIsOpen(false);
-      }
+    return () => {
+      abortControllerRef.current?.abort();
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen]);
+  }, []);
 
-  const [messages, setMessages] = useState<ChatMessage[]>(() => [
-    {
-      id: 'msg-welcome',
-      role: 'assistant',
-      content:
-        'سلام! من دستیار هوشمند چیدمان شیفت و مشاور فرآیندهای بیولوژیک (ShiftFlow AI) هستم.\n\nمی‌توانید به زبان ساده بگویید شیفت کدام ماه و با چه ملاحظاتی چیده شود؛ مثلاً:\n«شیفت آبان رو بچین به صورتی که سلیمان فلاح شنبه‌ها سرکار حضور داشته باشه و دهقان دوشنبه‌ها باشه»\nتا برنامه را با رعایت کامل عدالت و قوانین شیفت بچینم و در تقویم اعمال کنم.',
-      timestamp: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
-      modelUsed: 'gemini-3.8-flash'
-    }
-  ]);
-
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (isOpen && !isMinimized && activeView === 'chat') {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [messages, isOpen, isMinimized, isLoading, activeView]);
-
-  const toggleBuilderWeekday = (day: string) => {
-    setBuilderWeekdays(prev =>
-      prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day]
-    );
-  };
-
-  const handleAddBuilderConstraint = () => {
-    if (!builderPerson || builderWeekdays.length === 0) return;
-    const ruleBase = {
-      personName: builderPerson,
-      type: builderRuleType,
-      weekdays: [...builderWeekdays]
-    };
-    const newRule: ShiftConstraintRule = {
-      ...ruleBase,
-      id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      description: buildConstraintDescription(ruleBase)
-    };
-    setCustomConstraints(prev => [...prev, newRule]);
-  };
-
-  const handleRemoveBuilderConstraint = (id: string) => {
-    setCustomConstraints(prev => prev.filter(r => r.id !== id));
-  };
-
-  const handleRunVisualPlanner = (mode: 'apply' | 'preview' = 'preview') => {
-    if (personnelList.length === 0) return;
-    const result = generateConstrainedMonth(
-      schedule,
-      builderYear,
-      builderMonthCode,
-      personnelList,
-      customConstraints
-    );
-
-    if (onApplyGeneratedMonth) {
-      onApplyGeneratedMonth(result.year, result.monthCode, result.schedule, mode);
-    }
-
-    const constraintsSummary =
-      result.constraints.length > 0
-        ? result.constraints.map(c => `• ${c.description}`).join('\n')
-        : '• بدون محدودیت خاص (توزیع کاملاً متوازن بین تمام کارشناسان)';
-
-    const modeNote =
-      mode === 'preview'
-        ? `\n\n👁️ **حالت پیش‌نمایش فعال است:** اکنون می‌توانید هر تغییری را مستقیماً در همین چت بنویسید تا روی پیش‌نمایش اعمال شود (مثلاً: *«روز ۵ ${result.monthName} شیفت شب دهقان باشه»* یا *«جای شیفت شب ۸ و ۱۰ رو عوض کن»*).`
-        : '';
-
-    const assistantMsg: ChatMessage = {
-      id: `plan-${Date.now()}`,
-      role: 'assistant',
-      content: `✅ برنامه شیفت **${result.monthName} ${toPersianDigits(result.year)}** با رعایت تمام ملاحظات تعیین‌شده و امتیاز عدالت **${toPersianDigits(result.fairnessScore)}٪** چیده شد و در ${mode === 'preview' ? 'حالت پیش‌نمایش تقویم' : 'تقویم اصلی'} قرار گرفت.\n\n**ملاحظات اعمال‌شده:**\n${constraintsSummary}${modeNote}`,
-      timestamp: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
-      modelUsed: 'موتور هوشمند چیدمان + Gemini',
-      generatedPlan: result,
-      isApplied: mode === 'apply'
-    };
-
-    setMessages(prev => [...prev, assistantMsg]);
-    setActiveView('chat');
-    setTimeout(() => chatInputRef.current?.focus(), 120);
-  };
-
-  const handleActivatePreviewFromCard = (plan: ConstrainedScheduleResult) => {
-    if (onApplyGeneratedMonth) {
-      onApplyGeneratedMonth(plan.year, plan.monthCode, plan.schedule, 'preview');
-    }
-    setActiveView('chat');
-    const previewHintMsg: ChatMessage = {
-      id: `preview-hint-${Date.now()}`,
-      role: 'assistant',
-      content: `👁️ **پیش‌نمایش ماه ${plan.monthName} ${toPersianDigits(plan.year)} روی تقویم فعال شد.**\n\nحالا می‌توانید هر تغییری که می‌خواهید در کادر پایین بنویسید تا بلافاصله روی همین پیش‌نمایش اعمال شود؛ برای مثال:\n• *«روز ۵ ${plan.monthName} شیفت شب دهقان باشه»*\n• *«جای شیفت شب ۸ و ۱۰ ${plan.monthName} رو عوض کن»*\n• *«در روز ۱۲ حیدری رو کمکی شب بذار»*\n• *«دهقان هم دوشنبه‌ها سرکار حضور داشته باشه»*\n• *«شرط سلیمان فلاح رو حذف کن»*\n\nپس از اتمام ویرایش‌ها می‌توانید دکمه **«ذخیره نهایی»** را بزنید یا بنویسید *«ذخیره کن»*.`,
-      timestamp: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
-      modelUsed: 'ویرایشگر زنده پیش‌نمایش'
-    };
-    setMessages(prev => [...prev, previewHintMsg]);
-    setTimeout(() => chatInputRef.current?.focus(), 100);
-  };
-
-  const handleSendMessage = async (textToSend?: string) => {
-    const text = (textToSend || inputText).trim();
-    if (!text || isLoading) return;
-
-    const userMessage: ChatMessage = {
-      id: `user-${Date.now()}`,
-      role: 'user',
-      content: text,
-      timestamp: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })
-    };
-
-    const newMessages = [...messages, userMessage];
-    setMessages(newMessages);
-    setInputText('');
-    setIsLoading(true);
-
-    // 1. Check for interactive schedule modification (direct day edits, swaps, constraint changes, or full scheduling)
-    let generatedPlan: ConstrainedScheduleResult | undefined;
-    let generatedSummaryText = '';
-
-    if (personnelList.length > 0) {
-      const mod = applyInteractiveChatModification(
-        text,
+  // Live operational snapshot built from real app state
+  const liveSnapshot = useMemo(
+    () =>
+      buildLiveScheduleContext({
         schedule,
         personnelList,
-        builderYear || 1405,
-        builderMonthCode || '08',
-        customConstraints
-      );
+        currentYear,
+        currentMonthCode,
+        currentMonthName,
+        dailyProcesses,
+        swapRequests,
+      }),
+    [
+      schedule,
+      personnelList,
+      currentYear,
+      currentMonthCode,
+      currentMonthName,
+      dailyProcesses,
+      swapRequests,
+    ]
+  );
 
-      if (mod.actionType === 'save_preview' && onSavePreviewFinal) {
-        onSavePreviewFinal();
-        const saveMsg: ChatMessage = {
-          id: `save-${Date.now()}`,
-          role: 'assistant',
-          content: '✅ تغییرات پیش‌نمایش با موفقیت تایید و در تقویم اصلی ذخیره نهایی شد.',
-          timestamp: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
-          modelUsed: 'ShiftFlow Smart Scheduler'
-        };
-        setMessages(prev => [...prev, saveMsg]);
-        setIsLoading(false);
-        return;
-      }
+  const activePersona = useMemo(
+    () => PERSONA_OPTIONS.find((p) => p.id === roleId) || PERSONA_OPTIONS[0],
+    [roleId]
+  );
 
-      if (mod.handled && mod.result) {
-        generatedPlan = mod.result;
-        setCustomConstraints(mod.updatedConstraints);
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    const el = threadRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+  }, []);
 
-        if (mod.hasExplicitMonth) {
-          handleChangeBuilderYear(generatedPlan.year);
-          handleChangeBuilderMonth(generatedPlan.monthCode);
+  // Auto-scroll when messages update, only if user hasn't scrolled away
+  useEffect(() => {
+    if (!isOpen) return;
+    if (shouldAutoScrollRef.current) {
+      scrollToBottom(isStreaming ? 'auto' : 'smooth');
+    }
+  }, [messages, isOpen, isStreaming, scrollToBottom]);
+
+  // Auto-resize textarea cleanly
+  useEffect(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.min(ta.scrollHeight, 132)}px`;
+  }, [inputValue]);
+
+  const handleThreadScroll = () => {
+    const el = threadRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const isNearBottom = distanceFromBottom < 72;
+    shouldAutoScrollRef.current = isNearBottom;
+    setShowScrollBottom(!isNearBottom);
+  };
+
+  const stopStreaming = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsStreaming(false);
+    setMessages((prev) =>
+      prev.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m))
+    );
+  };
+
+  const resetConversation = () => {
+    stopStreaming();
+    setMessages([]);
+    setInputValue('');
+    shouldAutoScrollRef.current = true;
+    setShowScrollBottom(false);
+  };
+
+  const copyMessageText = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1800);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts
+    }
+  };
+
+  const sendMessage = useCallback(
+    async (rawText: string, overrideBaseMessages?: ChatMessage[]) => {
+      const trimmed = rawText.trim();
+      if (!trimmed || isStreaming) return;
+
+      const baseMessages = overrideBaseMessages ?? messages;
+      const nowIso = new Date().toISOString();
+      const userMsgId = `u-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const modelMsgId = `m-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      const userMessage: ChatMessage = {
+        id: userMsgId,
+        role: 'user',
+        content: trimmed,
+        timestamp: nowIso,
+      };
+
+      const placeholderModelMessage: ChatMessage = {
+        id: modelMsgId,
+        role: 'model',
+        content: '',
+        timestamp: nowIso,
+        isStreaming: true,
+      };
+
+      const cleanHistoryForApi = [...baseMessages, userMessage]
+        .filter((m) => !m.error && m.content.trim().length > 0)
+        .map((m) => ({ role: m.role, content: m.content }));
+
+      shouldAutoScrollRef.current = true;
+      setShowScrollBottom(false);
+      setInputValue('');
+      setMessages([...baseMessages, userMessage, placeholderModelMessage]);
+      setIsStreaming(true);
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      const payloadContext = useLiveContext
+        ? {
+            currentYear: liveSnapshot.currentYear,
+            currentMonthCode: liveSnapshot.currentMonthCode,
+            currentMonthName: liveSnapshot.currentMonthName,
+            todayJalali: liveSnapshot.todayJalali,
+            shiftWorkers: liveSnapshot.shiftWorkers,
+            supervisors: liveSnapshot.supervisors,
+            workerStatsSummary: liveSnapshot.workerStatsSummary,
+            conflictsSummary: liveSnapshot.conflictsSummary,
+            scheduleSummary: liveSnapshot.scheduleSummary,
+            processesSummary: liveSnapshot.processesSummary,
+            swapRequestsSummary: liveSnapshot.swapRequestsSummary,
+          }
+        : null;
+
+      try {
+        const response = await fetch('/api/chat/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: cleanHistoryForApi,
+            modelMode,
+            roleId,
+            liveContext: payloadContext,
+          }),
+          signal: controller.signal,
+        });
+
+        const contentType = response.headers.get('content-type') || '';
+
+        if (!response.ok || !contentType.includes('text/event-stream')) {
+          let errMsg = `خطای سرور (کد ${toPersianDigits(String(response.status))})`;
+          try {
+            const errJson = await response.json();
+            if (errJson?.message) errMsg = errJson.message;
+          } catch {
+            // Keep HTTP status message
+          }
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === modelMsgId
+                ? { ...m, isStreaming: false, error: errMsg }
+                : m
+            )
+          );
+          return;
         }
 
-        // If user is in Preview mode (or doing interactive edits), keep/update in 'preview' mode;
-        // otherwise apply to calendar so changes are immediately visible
-        const targetMode: 'preview' | 'apply' = isStagingPreview ? 'preview' : 'apply';
-        if (onApplyGeneratedMonth) {
-          onApplyGeneratedMonth(
-            generatedPlan.year,
-            generatedPlan.monthCode,
-            generatedPlan.schedule,
-            targetMode
+        const reader = response.body?.getReader();
+        if (!reader) {
+          throw new Error('جریان استریم از مرورگر در دسترس نبود.');
+        }
+
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+
+        const processBlock = (block: string) => {
+          const blockLines = block.split('\n');
+          let eventName = 'message';
+          const dataLines: string[] = [];
+
+          for (const line of blockLines) {
+            if (line.startsWith('event:')) {
+              eventName = line.slice(6).trim();
+            } else if (line.startsWith('data:')) {
+              dataLines.push(line.slice(5).trim());
+            }
+          }
+
+          if (dataLines.length === 0) return;
+          const rawData = dataLines.join('\n');
+          let parsed: any = null;
+          try {
+            parsed = JSON.parse(rawData);
+          } catch {
+            return;
+          }
+
+          if (eventName === 'meta') {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === modelMsgId
+                  ? {
+                      ...m,
+                      modelUsed: parsed.model,
+                      tierLabel: parsed.tierLabel,
+                    }
+                  : m
+              )
+            );
+          } else if (eventName === 'chunk' && typeof parsed.text === 'string') {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === modelMsgId
+                  ? { ...m, content: m.content + parsed.text }
+                  : m
+              )
+            );
+          } else if (eventName === 'error') {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === modelMsgId
+                  ? {
+                      ...m,
+                      isStreaming: false,
+                      error: parsed.message || 'خطایی هنگام تولید پاسخ Gemini رخ داد.',
+                    }
+                  : m
+              )
+            );
+          } else if (eventName === 'done') {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === modelMsgId
+                  ? {
+                      ...m,
+                      isStreaming: false,
+                      modelUsed: parsed.model || m.modelUsed,
+                      tierLabel: parsed.tierLabel || m.tierLabel,
+                      timestamp: parsed.timestamp || m.timestamp,
+                    }
+                  : m
+              )
+            );
+          }
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const blocks = buffer.split('\n\n');
+          buffer = blocks.pop() || '';
+          for (const block of blocks) {
+            if (block.trim()) processBlock(block);
+          }
+        }
+
+        if (buffer.trim()) {
+          processBlock(buffer);
+        }
+
+        // Ensure streaming flag is cleared and never leave an empty silent bubble spinning forever
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== modelMsgId) return m;
+            if (!m.content.trim() && !m.error) {
+              return {
+                ...m,
+                isStreaming: false,
+                error: 'پاسخی از سرور Gemini دریافت نشد. لطفاً دوباره تلاش کنید.',
+              };
+            }
+            return { ...m, isStreaming: false };
+          })
+        );
+      } catch (err: any) {
+        if (err?.name === 'AbortError') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === modelMsgId
+                ? {
+                    ...m,
+                    isStreaming: false,
+                    content: m.content || 'تولید پاسخ توسط شما متوقف شد.',
+                  }
+                : m
+            )
+          );
+        } else {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === modelMsgId
+                ? {
+                    ...m,
+                    isStreaming: false,
+                    error:
+                      err?.message ||
+                      'خطا در اتصال به سرور Gemini. لطفاً اتصال شبکه را بررسی کرده و دوباره تلاش کنید.',
+                  }
+                : m
+            )
           );
         }
-
-        const editsLines =
-          generatedPlan.appliedEdits && generatedPlan.appliedEdits.length > 0
-            ? `تغییرات اعمال‌شده:\n` + generatedPlan.appliedEdits.map(e => `✏️ ${e}`).join('\n') + '\n\n'
-            : '';
-
-        const rulesLines =
-          generatedPlan.constraintReports.length > 0
-            ? generatedPlan.constraintReports
-                .map(r => `✓ ${r.rule.description} (${r.details})`)
-                .join('\n')
-            : '✓ توزیع متوازن شیفت‌های شب و روز بدون محدودیت فردی';
-
-        const staffLines = generatedPlan.personSummaries
-          .map(p => {
-            const extraDayTxt = p.extraDayShifts ? ` (+${toPersianDigits(p.extraDayShifts)} کمکی روز)` : '';
-            const extraNightTxt = p.extraNightShifts ? ` (+${toPersianDigits(p.extraNightShifts)} کمکی شب)` : '';
-            return `- ${p.name}: ${toPersianDigits(p.dayShifts)} شیفت روز${extraDayTxt}، ${toPersianDigits(p.nightShifts)} شیفت شب${extraNightTxt} (${toPersianDigits(p.weightedHours)} ساعت وزنی)`;
-          })
-          .join('\n');
-
-        generatedSummaryText = `${editsLines}ماه هدف: ${generatedPlan.monthName} ${toPersianDigits(generatedPlan.year)}\nامتیاز عدالت چیدمان: ${toPersianDigits(generatedPlan.fairnessScore)}٪\nملاحظات فعال:\n${rulesLines}\n\nسهم کارشناسان در این ماه:\n${staffLines}`;
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+        setIsStreaming(false);
       }
-    }
+    },
+    [isStreaming, messages, useLiveContext, liveSnapshot, modelMode, roleId]
+  );
 
-    try {
-      const payloadMessages = newMessages.map(m => ({
-        role: m.role,
-        content: m.content
-      }));
+  const handleRetryLast = (failedModelMessageId: string) => {
+    const idx = messages.findIndex((m) => m.id === failedModelMessageId);
+    if (idx <= 0) return;
+    const prevUserMsg = messages[idx - 1];
+    if (!prevUserMsg || prevUserMsg.role !== 'user') return;
+    const trimmedHistory = messages.slice(0, idx - 1);
+    sendMessage(prevUserMsg.content, trimmedHistory);
+  };
 
-      const res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: payloadMessages,
-          complexity: selectedComplexity,
-          scheduleContext: {
-            shiftWorkers,
-            supervisors,
-            currentMonthName,
-            currentYear,
-            targetMonthLabel: generatedPlan
-              ? `${generatedPlan.monthName} ${toPersianDigits(generatedPlan.year)}`
-              : undefined,
-            generatedSummary: generatedSummaryText || undefined
-          }
-        })
-      });
-
-      const data = await res.json().catch(() => null);
-
-      const replyContent =
-        data?.reply ||
-        (generatedPlan
-          ? `✅ برنامه شیفت **${generatedPlan.monthName} ${toPersianDigits(generatedPlan.year)}** بر اساس ملاحظات شما و با رعایت عدالت (امتیاز **${toPersianDigits(generatedPlan.fairnessScore)}٪**) چیده شد و در تقویم اعمال گردید.\n\n${generatedSummaryText}`
-          : 'پاسخی دریافت نشد.');
-
-      const assistantMessage: ChatMessage = {
-        id: `assistant-${Date.now()}`,
-        role: 'assistant',
-        content: replyContent,
-        timestamp: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
-        modelUsed: data?.modelUsed || 'gemini-3.8-flash',
-        generatedPlan,
-        isApplied: !!generatedPlan
-      };
-
-      setMessages(prev => [...prev, assistantMessage]);
-    } catch (err: any) {
-      console.warn('Chat fallback notice:', err?.message || err);
-      const fallbackText = generatedPlan
-        ? `✅ برنامه شیفت **${generatedPlan.monthName} ${toPersianDigits(generatedPlan.year)}** با رعایت کامل ملاحظات شما و توازن عدالت (**${toPersianDigits(generatedPlan.fairnessScore)}٪**) چیده شد و در تقویم اصلی قرار گرفت.\n\n${generatedSummaryText}`
-        : 'می‌توانید برای چیدن خودکار شیفت‌ها، ماه مورد نظر و شروط حضور کارشناسان را بنویسید (مثلاً: «شیفت آبان رو بچین طوری که سلیمان فلاح شنبه‌ها حضور داشته باشه») یا از تب «فرم چیدمان شیفت» در بالای همین پنجره استفاده نمایید.';
-
-      const assistantMessage: ChatMessage = {
-        id: `assistant-${Date.now()}`,
-        role: 'assistant',
-        content: fallbackText,
-        timestamp: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
-        modelUsed: 'ShiftFlow Smart Scheduler',
-        generatedPlan,
-        isApplied: !!generatedPlan
-      };
-      setMessages(prev => [...prev, assistantMessage]);
-    } finally {
-      setIsLoading(false);
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage(inputValue);
     }
   };
 
-  const handleClearChat = () => {
-    setMessages([
-      {
-        id: 'msg-welcome-new',
-        role: 'assistant',
-        content:
-          'تاریخچه گفتگو پاک شد. برای چیدن هوشمند شیفت ماهانه، ملاحظات خود را بنویسید یا از تب «فرم چیدمان شیفت» استفاده کنید.',
-        timestamp: new Date().toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' }),
-        modelUsed: 'gemini-3.8-flash'
-      }
-    ]);
-  };
+  // Minimized floating launcher button
+  if (!isOpen) {
+    return (
+      <div className="fixed bottom-5 left-5 z-[9990] print:hidden" dir="rtl">
+        <button
+          type="button"
+          onClick={() => setIsOpen(true)}
+          className="group flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-slate-900 hover:bg-indigo-700 text-white shadow-xl border border-slate-700/80 transition-all duration-200 cursor-pointer whitespace-nowrap"
+          title="باز کردن چت‌بات هوشمند Gemini"
+        >
+          <span className="w-7 h-7 rounded-xl bg-indigo-500/25 border border-indigo-400/40 flex items-center justify-center shrink-0">
+            <Sparkles size={16} className="text-indigo-200" />
+          </span>
+          <span className="text-xs sm:text-[13px] font-extrabold tracking-tight">
+            چت‌بات Gemini
+          </span>
+          {liveSnapshot.stats.conflictsCount > 0 && (
+            <span className="text-[11px] font-bold tabular-nums text-amber-300 border-r border-slate-700 pr-2">
+              {toPersianDigits(String(liveSnapshot.stats.conflictsCount))} هشدار
+            </span>
+          )}
+        </button>
+      </div>
+    );
+  }
 
   return (
-    <>
-      {/* Floating Toggle Button (Bottom-Left) */}
-      {!isOpen && (
-        <div className="fixed bottom-4 sm:bottom-5 left-4 sm:left-5 z-50 flex items-center gap-1.5 bg-linear-to-r from-indigo-600 via-indigo-700 to-slate-900 text-white rounded-2xl shadow-xl shadow-indigo-600/30 p-1.5 no-print ring-2 ring-indigo-400/40 animate-in fade-in slide-in-from-bottom-2">
-          <button
-            type="button"
-            onClick={() => {
-              setIsOpen(true);
-              setIsMinimized(false);
-            }}
-            className="flex items-center gap-2 px-3 py-1.5 text-white hover:text-amber-200 transition cursor-pointer font-black text-xs sm:text-sm active:scale-95"
-            title="باز کردن دستیار هوشمند چیدمان شیفت"
-          >
-            <div className="relative">
-              <Sparkles size={18} className="animate-spin text-amber-300" style={{ animationDuration: '6s' }} />
-              <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-emerald-400 ring-1 ring-white" />
-            </div>
-            <span>دستیار هوشمند و چیدمان شیفت</span>
-          </button>
+    <div
+      dir="rtl"
+      className={`fixed bottom-3 left-3 sm:bottom-5 sm:left-5 z-[9995] print:hidden flex flex-col bg-white rounded-2xl border border-slate-200 shadow-2xl overflow-hidden transition-all duration-200 ${
+        isExpanded
+          ? 'w-[calc(100vw-1.5rem)] sm:w-[640px] h-[min(780px,calc(100dvh-2rem))]'
+          : 'w-[calc(100vw-1.5rem)] sm:w-[430px] h-[min(660px,calc(100dvh-2.5rem))]'
+      }`}
+    >
+      {/* Top Dark Header */}
+      <div className="bg-slate-900 text-white px-4 py-3 flex items-center justify-between gap-2 shrink-0 border-b border-slate-800">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-xl bg-indigo-600 flex items-center justify-center shrink-0">
+            <Sparkles size={16} className="text-white" />
+          </div>
+          <div className="min-w-0">
+            <h3 className="text-sm font-black tracking-tight truncate">
+              دستیار هوشمند Gemini
+            </h3>
+            <p className="text-[11px] text-slate-300 font-medium truncate tabular-nums">
+              {currentMonthName} {toPersianDigits(String(currentYear))} • {activePersona.label}
+            </p>
+          </div>
+        </div>
 
-          {/* Dedicated Close Button on the Floating Widget */}
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              if (onClose) {
-                onClose();
-              } else {
-                setIsOpen(false);
-              }
-            }}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 active:bg-red-800 text-white font-bold transition cursor-pointer text-xs shrink-0 shadow-2xs"
-            title="بستن و مخفی‌سازی دستیار هوش مصنوعی"
+            onClick={resetConversation}
+            disabled={messages.length === 0 && !isStreaming}
+            className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 transition cursor-pointer"
+            title="شروع گفتگوی جدید"
           >
-            <X size={14} className="stroke-[3]" />
-            <span>بستن</span>
+            <RotateCcw size={15} />
           </button>
+          <button
+            type="button"
+            onClick={() => setIsExpanded((prev) => !prev)}
+            className="hidden sm:flex p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+            title={isExpanded ? 'اندازه استاندارد' : 'بزرگ‌نمایی پنجره گفتگو'}
+          >
+            {isExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsOpen(false)}
+            className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+            title="کوچک کردن پنجره"
+          >
+            <ChevronDown size={16} />
+          </button>
+          {onClose && (
+            <button
+              type="button"
+              onClick={() => {
+                stopStreaming();
+                onClose();
+              }}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-slate-800 transition cursor-pointer"
+              title="خاموش کردن دستیار هوش مصنوعی"
+            >
+              <X size={15} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Model, Persona Role & Live Context Control Strip */}
+      <div className="bg-slate-50 border-b border-slate-200 px-3 py-2 flex flex-wrap items-center gap-2 shrink-0">
+        <select
+          aria-label="انتخاب مدل Gemini"
+          value={modelMode}
+          onChange={(e) => setModelMode(e.target.value as GeminiModelMode)}
+          className="flex-1 min-w-[135px] h-8 px-2 rounded-lg bg-white border border-slate-200 text-[11.5px] font-bold text-slate-800 focus:outline-none focus:border-indigo-500 cursor-pointer"
+        >
+          {MODEL_OPTIONS.map((opt) => (
+            <option key={opt.id} value={opt.id}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label="انتخاب نقش تخصصی"
+          value={roleId}
+          onChange={(e) => setRoleId(e.target.value as GeminiPersonaRoleId)}
+          className="flex-1 min-w-[130px] h-8 px-2 rounded-lg bg-white border border-slate-200 text-[11.5px] font-bold text-slate-800 focus:outline-none focus:border-indigo-500 cursor-pointer"
+        >
+          {PERSONA_OPTIONS.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+
+        <button
+          type="button"
+          onClick={() => setUseLiveContext((prev) => !prev)}
+          className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
+            useLiveContext
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+              : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-100'
+          }`}
+          title="ارسال خودکار داده‌های زنده جدول شیفت، تداخل‌ها و پروسه‌های ماه جاری همراه پیام‌ها"
+        >
+          <Database size={13} className={useLiveContext ? 'text-emerald-600' : 'text-slate-400'} />
+          <span>{useLiveContext ? 'داده زنده متصل' : 'داده زنده خاموش'}</span>
+        </button>
+      </div>
+
+      {/* Live Factory Metrics Strip (Compact Single-Line Telemetry Summary) */}
+      {useLiveContext && (
+        <div className="bg-white border-b border-slate-100 px-3.5 py-1.5 flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-500 tabular-nums shrink-0 overflow-x-auto">
+          <span className="whitespace-nowrap">
+            شیفت ماه: <strong className="text-slate-800">{toPersianDigits(String(liveSnapshot.stats.monthDaysCount))}</strong> روز
+          </span>
+          <span className="text-slate-300">|</span>
+          <span className="whitespace-nowrap">
+            تداخل و خستگی:{' '}
+            <strong
+              className={
+                liveSnapshot.stats.criticalConflictsCount > 0
+                  ? 'text-rose-600'
+                  : liveSnapshot.stats.conflictsCount > 0
+                  ? 'text-amber-600'
+                  : 'text-emerald-600'
+              }
+            >
+              {toPersianDigits(String(liveSnapshot.stats.conflictsCount))}
+            </strong>
+          </span>
+          <span className="text-slate-300">|</span>
+          <span className="whitespace-nowrap">
+            پروسه‌ها: <strong className="text-slate-800">{toPersianDigits(String(liveSnapshot.stats.processesCount))}</strong>
+          </span>
+          <span className="text-slate-300">|</span>
+          <span className="whitespace-nowrap">
+            جابه‌جایی منتظر: <strong className="text-slate-800">{toPersianDigits(String(liveSnapshot.stats.pendingSwapsCount))}</strong>
+          </span>
         </div>
       )}
 
-      {/* Subtle backdrop on mobile when chat is open */}
-      {isOpen && !isMinimized && (
-        <div
-          className="fixed inset-0 bg-black/25 backdrop-blur-[1px] z-40 sm:hidden no-print animate-in fade-in duration-150"
-          onClick={() => setIsOpen(false)}
-        />
-      )}
-
-      {/* Main Assistant Window */}
-      {isOpen && (
-        <div
-          className={`fixed left-2 sm:left-5 bottom-2 sm:bottom-5 z-50 w-[96vw] sm:w-[460px] bg-white rounded-3xl shadow-2xl border border-slate-200/90 flex flex-col overflow-hidden transition-all duration-300 no-print ${
-            isMinimized ? 'h-14' : 'h-[630px] max-h-[88vh]'
-          }`}
-          dir="rtl"
-        >
-          {/* Header */}
-          <div className="px-3.5 sm:px-4 py-2.5 bg-linear-to-r from-indigo-600 via-indigo-700 to-slate-900 text-white flex items-center justify-between select-none shrink-0 shadow-xs">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center backdrop-blur-xs ring-1 ring-white/20 shrink-0">
-                <Bot size={18} className="text-amber-300" />
+      {/* Scrollable Multi-Turn Conversation Thread */}
+      <div
+        ref={threadRef}
+        onScroll={handleThreadScroll}
+        className="relative flex-1 overflow-y-auto px-3.5 py-4 space-y-4 bg-white"
+      >
+        {messages.length === 0 ? (
+          <div className="h-full flex flex-col justify-between gap-4 py-2">
+            <div className="space-y-2.5 text-center px-2 pt-3">
+              <div className="w-11 h-11 rounded-2xl bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center mx-auto">
+                <Bot size={22} />
               </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <h3 className="text-xs sm:text-sm font-black tracking-tight truncate">
-                    دستیار هوشمند چیدمان شیفت
-                  </h3>
-                </div>
-                <p className="text-[10px] text-indigo-200 font-medium leading-tight truncate">
-                  برنامه‌ریزی خودکار با شروط حضور کارشناسان و رعایت عدالت
-                </p>
-              </div>
+              <h4 className="text-sm font-black text-slate-900">{activePersona.label}</h4>
+              <p className="text-xs text-slate-600 leading-relaxed max-w-sm mx-auto">
+                {activePersona.summary}
+              </p>
             </div>
 
-            {/* Window Controls */}
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={handleClearChat}
-                className="p-1.5 text-white/80 hover:text-white hover:bg-white/10 rounded-xl transition cursor-pointer"
-                title="پاک کردن تاریخچه گفتگو"
-              >
-                <Trash2 size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsMinimized(!isMinimized)}
-                className="p-1.5 text-white/80 hover:text-white hover:bg-white/10 rounded-xl transition cursor-pointer"
-                title={isMinimized ? 'باز کردن پنجره' : 'کوچک کردن پنجره'}
-              >
-                {isMinimized ? <Maximize2 size={14} /> : <Minimize2 size={14} />}
-              </button>
-
-              {/* High-Contrast Close Window Button */}
-              <button
-                type="button"
-                onClick={() => setIsOpen(false)}
-                className="flex items-center gap-1 bg-red-600 hover:bg-red-700 active:bg-red-800 text-white font-black px-2.5 sm:px-3 py-1.5 rounded-xl text-xs transition shadow-md cursor-pointer active:scale-95 ring-1 ring-white/40"
-                title="بستن پنجره دستیار هوشمند (Esc)"
-              >
-                <X size={15} className="stroke-[3]" />
-                <span>بستن</span>
-              </button>
+            <div className="space-y-2">
+              <div className="text-[11px] font-bold text-slate-400 px-1">
+                پیشنهادهای آماده برای شروع تحلیل:
+              </div>
+              <div className="grid grid-cols-1 gap-2">
+                {activePersona.quickPrompts.map((prompt, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => sendMessage(prompt)}
+                    className="text-right px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-indigo-50/70 hover:border-indigo-300 text-xs font-semibold text-slate-700 hover:text-indigo-950 transition leading-relaxed cursor-pointer"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
-
-          {/* Body (hidden when minimized) */}
-          {!isMinimized && (
-            <>
-              {/* Mode Switcher Tabs: Chat vs Visual Shift Planner */}
-              <div className="px-3 py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
-                <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200/90 flex-1 shadow-2xs">
-                  <button
-                    type="button"
-                    onClick={() => setActiveView('chat')}
-                    className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-black transition cursor-pointer ${
-                      activeView === 'chat'
-                        ? 'bg-indigo-600 text-white shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                    }`}
-                  >
-                    <MessageSquare size={13} />
-                    <span>گفتگو و دستور متنی</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveView('planner')}
-                    className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-black transition cursor-pointer ${
-                      activeView === 'planner'
-                        ? 'bg-emerald-600 text-white shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                    }`}
-                  >
-                    <SlidersHorizontal size={13} />
-                    <span>فرم شروط چیدمان</span>
-                    {customConstraints.length > 0 && (
-                      <span className="bg-amber-400 text-slate-950 text-[10px] font-black px-1.5 py-0.2 rounded-full">
-                        {toPersianDigits(customConstraints.length)}
-                      </span>
-                    )}
-                  </button>
+        ) : (
+          messages.map((msg) => {
+            const isUser = msg.role === 'user';
+            return (
+              <div
+                key={msg.id}
+                className={`flex items-start gap-2.5 ${isUser ? 'flex-row' : 'flex-row-reverse'}`}
+              >
+                <div
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5 border ${
+                    isUser
+                      ? 'bg-indigo-600 border-indigo-700 text-white'
+                      : 'bg-slate-100 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  {isUser ? <User size={14} /> : <Sparkles size={14} className="text-indigo-600" />}
                 </div>
-              </div>
 
-              {activeView === 'planner' ? (
-                /* VISUAL CONSTRAINT BUILDER VIEW */
-                <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 bg-slate-50/70 text-slate-800">
-                  <div className="bg-indigo-50/90 border border-indigo-200 rounded-2xl p-3 text-xs leading-relaxed text-indigo-950">
-                    <div className="font-black flex items-center gap-1.5 text-indigo-900 mb-1">
-                      <CalendarCheck size={15} className="text-indigo-600 shrink-0" />
-                      <span>چیدمان هوشمند با ملاحظات حضور کارشناسان</span>
-                    </div>
-                    <p className="text-[11px] text-indigo-800">
-                      ملاحظات هر کارشناس (مثلاً حضور در شنبه‌ها یا دوشنبه‌ها) را مشخص کنید تا هوش مصنوعی برنامه ماه را با رعایت کامل عدالت و قوانین شیفت بچیند.
+                <div
+                  className={`min-w-0 max-w-[86%] rounded-2xl px-3.5 py-2.5 ${
+                    isUser
+                      ? 'bg-indigo-600 text-white rounded-tr-sm'
+                      : msg.error
+                      ? 'bg-rose-50 border border-rose-200 text-rose-900 rounded-tl-sm'
+                      : 'bg-slate-50 border border-slate-200/90 text-slate-800 rounded-tl-sm'
+                  }`}
+                >
+                  {isUser ? (
+                    <p className="text-[13px] leading-relaxed whitespace-pre-wrap break-words font-medium">
+                      {msg.content}
                     </p>
-                  </div>
-
-                  {/* Step 1: Target Month & Year */}
-                  <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-2xs space-y-2.5">
-                    <label className="block text-xs font-black text-slate-700">
-                      ۱. انتخاب ماه هدف برای چیدمان:
-                    </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <select
-                        value={builderMonthCode}
-                        onChange={e => handleChangeBuilderMonth(e.target.value)}
-                        className="bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-none cursor-pointer"
-                      >
-                        {PERSIAN_MONTH_MAP.map(m => (
-                          <option key={m.code} value={m.code}>
-                            {m.name}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        value={builderYear}
-                        onChange={e => handleChangeBuilderYear(parseInt(e.target.value, 10))}
-                        className="bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-none cursor-pointer"
-                      >
-                        <option value={1405}>سال ۱۴۰۵</option>
-                        <option value={1406}>سال ۱۴۰۶</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  {/* Step 2: Add Constraint for a Specialist */}
-                  <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
-                    <label className="block text-xs font-black text-slate-700">
-                      ۲. افزودن شرط حضور، کمکی یا معافیت کارشناس:
-                    </label>
-
-                    <div className="space-y-2">
-                      <div>
-                        <span className="text-[11px] font-bold text-slate-500 block mb-1">نام کارشناس:</span>
-                        <select
-                          value={builderPerson}
-                          onChange={e => setBuilderPerson(e.target.value)}
-                          className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-none cursor-pointer"
-                        >
-                          {shiftWorkers.map(w => (
-                            <option key={w} value={w}>
-                              {w}
-                            </option>
-                          ))}
-                        </select>
+                  ) : msg.error ? (
+                    <div className="space-y-2.5">
+                      <div className="flex items-start gap-2 text-rose-800">
+                        <AlertCircle size={16} className="shrink-0 mt-0.5 text-rose-600" />
+                        <p className="text-xs font-bold leading-relaxed">{msg.error}</p>
                       </div>
-
-                      <div>
-                        <span className="text-[11px] font-bold text-slate-500 block mb-1">نوع ملاحظه:</span>
-                        <select
-                          value={builderRuleType}
-                          onChange={e => {
-                            const nextType = e.target.value as ConstraintType;
-                            setBuilderRuleType(nextType);
-                            if (nextType === 'auxiliary_role' || nextType === 'auxiliary_day_role') {
-                              setBuilderWeekdays([...WEEK_DAYS]);
-                            }
-                          }}
-                          className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-none cursor-pointer"
-                        >
-                          <option value="present_on_days">
-                            حضور روزانه سر کار (عدم شیفت در شب قبل و شب همان روز)
-                          </option>
-                          <option value="auxiliary_role">
-                            نیروی کمکی شیفت شب (حذف از شیفت اصلی + کمکی در روزهای انتخابی/کل ماه)
-                          </option>
-                          <option value="auxiliary_day_role">
-                            نیروی کمکی شیفت روز (حذف از شیفت اصلی + کمکی روز در روزهای انتخابی/کل ماه)
-                          </option>
-                          <option value="auxiliary_night_on_days">
-                            کمکی شیفت شب در روزهای انتخابی (نفر دوم شب - با حفظ شیفت اصلی)
-                          </option>
-                          <option value="auxiliary_day_on_days">
-                            کمکی شیفت روز در روزهای انتخابی (نفر دوم روز - با حفظ شیفت اصلی)
-                          </option>
-                          <option value="no_night_on_days">
-                            عدم شیفت شب در روزهای انتخابی
-                          </option>
-                          <option value="no_shift_on_days">
-                            عدم هرگونه شیفت (روز و شب) در روزهای انتخابی
-                          </option>
-                          <option value="force_day_on_days">
-                            اولویت شیفت روز در روزهای انتخابی
-                          </option>
-                          <option value="force_night_on_days">
-                            اولویت شیفت شب در روزهای انتخابی
-                          </option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <div className="flex items-center justify-between mb-1.5">
-                          <span className="text-[11px] font-bold text-slate-500">
-                            انتخاب روز(های) هفته:
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setBuilderWeekdays([...WEEK_DAYS])}
-                              className="text-[10px] font-bold text-indigo-600 hover:bg-indigo-50 px-1.5 py-0.5 rounded transition cursor-pointer"
-                            >
-                              همه روزها (کل ماه)
-                            </button>
-                            <span className="text-slate-300">|</span>
-                            <button
-                              type="button"
-                              onClick={() => setBuilderWeekdays([])}
-                              className="text-[10px] font-bold text-slate-500 hover:bg-slate-100 px-1.5 py-0.5 rounded transition cursor-pointer"
-                            >
-                              پاک کردن
-                            </button>
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {WEEK_DAYS.map(day => {
-                            const selected = builderWeekdays.includes(day);
-                            return (
-                              <button
-                                key={day}
-                                type="button"
-                                onClick={() => toggleBuilderWeekday(day)}
-                                className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                                  selected
-                                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
-                                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                                }`}
-                              >
-                                {day}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
                       <button
                         type="button"
-                        onClick={handleAddBuilderConstraint}
-                        disabled={!builderPerson || builderWeekdays.length === 0}
-                        className="w-full mt-1 flex items-center justify-center gap-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-black py-2 rounded-xl text-xs transition cursor-pointer disabled:opacity-50"
+                        onClick={() => handleRetryLast(msg.id)}
+                        disabled={isStreaming}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-rose-300 text-rose-700 hover:bg-rose-100 text-[11px] font-bold transition cursor-pointer"
                       >
-                        <Plus size={15} />
-                        <span>افزودن این شرط به لیست ملاحظات</span>
+                        <RefreshCw size={12} />
+                        <span>تلاش مجدد</span>
                       </button>
                     </div>
-                  </div>
+                  ) : (
+                    <div>
+                      {msg.content ? (
+                        <MarkdownMessageBody content={msg.content} />
+                      ) : msg.isStreaming ? (
+                        <div className="flex items-center gap-2 py-1 text-xs font-semibold text-slate-500">
+                          <span className="w-3.5 h-3.5 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin shrink-0" />
+                          <span>در حال تحلیل و نگارش پاسخ...</span>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-slate-500 py-0.5">پاسخ خالی دریافت شد.</p>
+                      )}
+                      {msg.isStreaming && msg.content && (
+                        <span className="inline-block w-1.5 h-3.5 bg-indigo-600 align-middle mr-1 rounded-xs animate-pulse" />
+                      )}
+                    </div>
+                  )}
 
-                  {/* Step 3: Active Constraints List */}
-                  <div className="bg-white p-3 rounded-2xl border border-slate-200 shadow-2xs space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-black text-slate-700">
-                        ۳. لیست ملاحظات فعال ({toPersianDigits(customConstraints.length)} مورد):
-                      </span>
-                      {customConstraints.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setCustomConstraints([])}
-                          className="text-[10px] font-bold text-red-600 hover:underline cursor-pointer"
-                        >
-                          حذف همه
-                        </button>
+                  {/* Message Meta Footer */}
+                  <div
+                    className={`mt-2 pt-1.5 border-t flex items-center justify-between gap-2 text-[10.5px] tabular-nums ${
+                      isUser
+                        ? 'border-indigo-500/40 text-indigo-100/90'
+                        : msg.error
+                        ? 'border-rose-200/80 text-rose-700/80'
+                        : 'border-slate-200/80 text-slate-400'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 truncate">
+                      <span>{formatTimeFa(msg.timestamp)}</span>
+                      {!isUser && msg.tierLabel && (
+                        <span className="truncate font-semibold text-slate-500">
+                          • {msg.tierLabel}
+                        </span>
                       )}
                     </div>
 
-                    {customConstraints.length === 0 ? (
-                      <p className="text-[11px] text-slate-400 py-2 text-center">
-                        هنوز شرطی اضافه نشده است. در صورت عدم ثبت شرط، برنامه صرفاً بر اساس حداکثر عدالت چیده می‌شود.
-                      </p>
-                    ) : (
-                      <div className="space-y-1.5">
-                        {customConstraints.map(rule => (
-                          <div
-                            key={rule.id}
-                            className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs"
-                          >
-                            <span className="font-bold text-slate-700 leading-snug">
-                              {rule.description}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveBuilderConstraint(rule.id)}
-                              className="text-slate-400 hover:text-red-600 p-1 rounded-lg hover:bg-red-50 transition shrink-0 cursor-pointer"
-                              title="حذف شرط"
-                            >
-                              <X size={14} />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
+                    {!isUser && !msg.isStreaming && msg.content && !msg.error && (
+                      <button
+                        type="button"
+                        onClick={() => copyMessageText(msg.id, msg.content)}
+                        className="inline-flex items-center gap-1 text-slate-400 hover:text-slate-700 transition cursor-pointer shrink-0"
+                        title="کپی متن پاسخ"
+                      >
+                        {copiedId === msg.id ? (
+                          <>
+                            <Check size={12} className="text-emerald-600" />
+                            <span className="text-emerald-600 font-bold">کپی شد</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={12} />
+                            <span>کپی</span>
+                          </>
+                        )}
+                      </button>
                     )}
-                  </div>
-
-                  {/* Generate & Preview / Apply Actions */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleRunVisualPlanner('preview')}
-                      className="w-full flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-black py-3 px-3 rounded-2xl text-xs shadow-lg shadow-indigo-600/20 transition cursor-pointer active:scale-98"
-                    >
-                      <Eye size={15} />
-                      <span>
-                        پیش‌نمایش و ویرایش با چت ({PERSIAN_MONTH_MAP.find(m => m.code === builderMonthCode)?.name})
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRunVisualPlanner('apply')}
-                      className="w-full flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-black py-3 px-3 rounded-2xl text-xs shadow-lg shadow-emerald-600/20 transition cursor-pointer active:scale-98"
-                    >
-                      <Sparkles size={15} />
-                      <span>
-                        چیدمان و ذخیره مستقیم ({PERSIAN_MONTH_MAP.find(m => m.code === builderMonthCode)?.name})
-                      </span>
-                    </button>
                   </div>
                 </div>
-              ) : (
-                /* NATURAL LANGUAGE CHAT & INTERACTIVE SCHEDULE CARDS VIEW */
-                <>
-                  {/* Scrollable Message Thread */}
-                  <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-linear-to-b from-slate-50/50 to-white">
-                    {messages.map(msg => (
-                      <div
-                        key={msg.id}
-                        className={`flex items-start gap-2 ${
-                          msg.role === 'user' ? 'flex-row-reverse' : 'flex-row'
-                        }`}
-                      >
-                        {/* Avatar */}
-                        <div
-                          className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 shadow-2xs ${
-                            msg.role === 'user'
-                              ? 'bg-slate-800 text-white'
-                              : 'bg-indigo-600 text-white'
-                          }`}
-                        >
-                          {msg.role === 'user' ? <User size={14} /> : <Bot size={14} />}
-                        </div>
+              </div>
+            );
+          })
+        )}
 
-                        {/* Bubble */}
-                        <div
-                          className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-[13px] leading-relaxed shadow-2xs ${
-                            msg.role === 'user'
-                              ? 'bg-slate-900 text-white rounded-tl-xs'
-                              : 'bg-white text-slate-800 border border-slate-200/90 rounded-tr-xs'
-                          }`}
-                        >
-                          <div className="whitespace-pre-wrap font-medium">{msg.content}</div>
+        {showScrollBottom && messages.length > 0 && (
+          <div className="sticky bottom-2 flex justify-center pointer-events-none">
+            <button
+              type="button"
+              onClick={() => {
+                shouldAutoScrollRef.current = true;
+                setShowScrollBottom(false);
+                scrollToBottom('smooth');
+              }}
+              className="pointer-events-auto flex items-center gap-1 px-3 py-1.5 rounded-full bg-slate-900/90 hover:bg-slate-900 text-white text-[11px] font-bold shadow-md transition cursor-pointer"
+            >
+              <ArrowDown size={12} />
+              <span>آخرین پیام</span>
+            </button>
+          </div>
+        )}
+      </div>
 
-                          {/* Rich Interactive Schedule Card when a schedule was generated */}
-                          {msg.generatedPlan && (
-                            <div className="mt-3 pt-2.5 border-t border-slate-200 space-y-2.5">
-                              {/* Header badge */}
-                              <div className="flex items-center justify-between gap-2 bg-emerald-50 border border-emerald-200 rounded-xl px-2.5 py-2">
-                                <div className="flex items-center gap-1.5 text-emerald-900 font-black text-xs">
-                                  <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
-                                  <span>
-                                    چیدمان {msg.generatedPlan.monthName}{' '}
-                                    {toPersianDigits(msg.generatedPlan.year)}
-                                  </span>
-                                </div>
-                                <span className="bg-emerald-600 text-white text-[10px] font-black px-2 py-0.5 rounded-full">
-                                  عدالت: {toPersianDigits(msg.generatedPlan.fairnessScore)}٪
-                                </span>
-                              </div>
+      {/* Composer Footer */}
+      <div className="border-t border-slate-200 bg-slate-50/70 p-3 shrink-0">
+        <div className="flex items-end gap-2 bg-white border border-slate-300 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-100 rounded-xl p-2 transition">
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={inputValue}
+            onChange={(e) => setInputValue(e.target.value)}
+            onKeyDown={handleKeyDown}
+            disabled={isStreaming}
+            placeholder="سوال یا دستور تحلیلی خود را درباره شیفت‌ها و پروسه‌ها بنویسید..."
+            className="flex-1 resize-none bg-transparent text-[13px] text-slate-900 placeholder:text-slate-400 focus:outline-none leading-relaxed max-h-[132px] px-1 py-0.5 disabled:opacity-60"
+          />
 
-                              {/* Applied Direct Edits Badge */}
-                              {msg.generatedPlan.appliedEdits && msg.generatedPlan.appliedEdits.length > 0 && (
-                                <div className="bg-amber-50 border border-amber-200 rounded-xl p-2 space-y-1">
-                                  <div className="text-[10px] font-black text-amber-800">
-                                    ✏️ تغییرات اعمال‌شده روی برنامه:
-                                  </div>
-                                  {msg.generatedPlan.appliedEdits.map((ed, idx) => (
-                                    <div key={idx} className="text-[11px] font-bold text-amber-900">
-                                      • {toPersianDigits(ed)}
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-
-                              {/* Constraint Compliance Badges */}
-                              {msg.generatedPlan.constraintReports.length > 0 && (
-                                <div className="bg-slate-50 border border-slate-200 rounded-xl p-2 space-y-1">
-                                  <div className="text-[10px] font-black text-slate-500">
-                                    وضعیت رعایت ملاحظات درخواستی:
-                                  </div>
-                                  {msg.generatedPlan.constraintReports.map((rep, i) => (
-                                    <div
-                                      key={i}
-                                      className="flex items-start gap-1.5 text-[11px] font-bold text-emerald-800"
-                                    >
-                                      <CheckCircle2
-                                        size={13}
-                                        className="text-emerald-600 shrink-0 mt-0.5"
-                                      />
-                                      <span>
-                                        {rep.rule.description} —{' '}
-                                        <span className="text-emerald-600 font-black">
-                                          {toPersianDigits(rep.details)}
-                                        </span>
-                                      </span>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-
-                              {/* Fairness Summary Table per Specialist */}
-                              <div className="border border-slate-200 rounded-xl overflow-hidden">
-                                <div className="bg-slate-100 px-2.5 py-1.5 text-[10px] font-black text-slate-600 flex items-center justify-between">
-                                  <span>توزیع عادلانه شیفت‌های ماه</span>
-                                  <span>روز / شب / ساعت وزنی</span>
-                                </div>
-                                <div className="divide-y divide-slate-100">
-                                  {msg.generatedPlan.personSummaries.map(p => (
-                                    <div
-                                      key={p.name}
-                                      className="px-2.5 py-1.5 flex items-center justify-between text-[11px] bg-white"
-                                    >
-                                      <div className="flex items-center gap-1.5 font-bold text-slate-800 truncate">
-                                        <span
-                                          className="w-2 h-2 rounded-full shrink-0"
-                                          style={{ backgroundColor: p.color || '#4f46e5' }}
-                                        />
-                                        <span className="truncate">{p.name}</span>
-                                        {p.isAuxiliaryOnly && (
-                                          <span className="bg-purple-100 text-purple-700 text-[9px] font-black px-1.5 py-0.5 rounded-full shrink-0">
-                                            کمکی
-                                          </span>
-                                        )}
-                                      </div>
-                                      <div className="flex items-center gap-1.5 shrink-0 text-[10px] font-bold">
-                                        <span className="bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded">
-                                          {toPersianDigits(p.dayShifts)} روز
-                                          {p.extraDayShifts ? ` (${toPersianDigits(p.extraDayShifts)} کمکی)` : ''}
-                                        </span>
-                                        <span className="bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.5 rounded">
-                                          {toPersianDigits(p.nightShifts)} شب
-                                          {p.extraNightShifts ? ` (${toPersianDigits(p.extraNightShifts)} کمکی)` : ''}
-                                        </span>
-                                        <span className="text-slate-600 font-black min-w-[44px] text-left">
-                                          {toPersianDigits(p.weightedHours)}h
-                                        </span>
-                                      </div>
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-
-                              {/* Collapsible 30-day schedule preview */}
-                              <div>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedPlanId(
-                                      expandedPlanId === msg.id ? null : msg.id
-                                    )
-                                  }
-                                  className="w-full flex items-center justify-between px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200/80 text-slate-700 rounded-xl text-[11px] font-bold transition cursor-pointer"
-                                >
-                                  <span>
-                                    مشاهده ریز برنامه ۳۰ روزه {msg.generatedPlan.monthName}
-                                  </span>
-                                  {expandedPlanId === msg.id ? (
-                                    <ChevronUp size={14} />
-                                  ) : (
-                                    <ChevronDown size={14} />
-                                  )}
-                                </button>
-
-                                {expandedPlanId === msg.id && (
-                                  <div className="mt-1.5 max-h-48 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100 text-[10px]">
-                                    {msg.generatedPlan.schedule.map(entry => (
-                                      <div
-                                        key={entry.date}
-                                        className={`px-2 py-1 flex items-center justify-between gap-1 ${
-                                          entry.isHoliday ? 'bg-rose-50/50' : 'bg-white'
-                                        }`}
-                                      >
-                                        <span className="font-bold text-slate-700 w-22 shrink-0">
-                                          {toPersianDigits(entry.date.slice(5))} ({entry.dayName})
-                                        </span>
-                                        <span className="text-amber-800 font-bold truncate">
-                                          ☀️ {entry.dayShiftPerson.replace('مهندس ', '')}
-                                          {entry.extraDayPersons && entry.extraDayPersons.length > 0
-                                            ? ` (+${entry.extraDayPersons.map(x => x.replace('مهندس ', '')).join('، ')})`
-                                            : ''}
-                                        </span>
-                                        <span className="text-indigo-800 font-bold truncate">
-                                          🌙 {entry.nightShiftPerson.replace('مهندس ', '')}
-                                          {entry.extraNightPersons && entry.extraNightPersons.length > 0
-                                            ? ` (+${entry.extraNightPersons.map(x => x.replace('مهندس ', '')).join('، ')})`
-                                            : ''}
-                                        </span>
-                                      </div>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-
-                              {/* Action Buttons */}
-                              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (onApplyGeneratedMonth && msg.generatedPlan) {
-                                      onApplyGeneratedMonth(
-                                        msg.generatedPlan.year,
-                                        msg.generatedPlan.monthCode,
-                                        msg.generatedPlan.schedule,
-                                        'apply'
-                                      );
-                                    }
-                                    if (isStagingPreview && onSavePreviewFinal) {
-                                      onSavePreviewFinal();
-                                    }
-                                  }}
-                                  className="flex-1 flex items-center justify-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-black py-2 px-2.5 rounded-xl text-[11px] transition shadow-2xs cursor-pointer"
-                                >
-                                  <CheckCircle2 size={13} />
-                                  <span>اعمال و ذخیره نهایی در تقویم</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (msg.generatedPlan) {
-                                      handleActivatePreviewFromCard(msg.generatedPlan);
-                                    }
-                                  }}
-                                  className="flex items-center justify-center gap-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold py-2 px-2.5 rounded-xl text-[11px] transition cursor-pointer"
-                                  title="مشاهده در حالت پیش‌نمایش و ویرایش با چت"
-                                >
-                                  <Eye size={13} />
-                                  <span>پیش‌نمایش و ویرایش با چت</span>
-                                </button>
-                              </div>
-                            </div>
-                          )}
-
-                          {/* Footer info */}
-                          <div
-                            className={`mt-1 flex items-center gap-1.5 text-[9px] ${
-                              msg.role === 'user'
-                                ? 'text-slate-400 justify-end'
-                                : 'text-slate-400 justify-start'
-                            }`}
-                          >
-                            <span>{msg.timestamp}</span>
-                            {msg.modelUsed && (
-                              <>
-                                <span>•</span>
-                                <span className="font-mono">{msg.modelUsed}</span>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-
-                    {/* Loading indicator */}
-                    {isLoading && (
-                      <div className="flex items-start gap-2">
-                        <div className="w-7 h-7 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
-                          <Bot size={14} />
-                        </div>
-                        <div className="bg-white border border-slate-200 rounded-2xl rounded-tr-xs px-4 py-3 shadow-2xs flex items-center gap-2">
-                          <div
-                            className="w-2 h-2 rounded-full bg-indigo-600 animate-bounce"
-                            style={{ animationDelay: '0ms' }}
-                          />
-                          <div
-                            className="w-2 h-2 rounded-full bg-indigo-600 animate-bounce"
-                            style={{ animationDelay: '150ms' }}
-                          />
-                          <div
-                            className="w-2 h-2 rounded-full bg-indigo-600 animate-bounce"
-                            style={{ animationDelay: '300ms' }}
-                          />
-                          <span className="text-[11px] text-slate-500 font-bold mr-1">
-                            در حال اعمال تغییرات و بررسی عدالت شیفت‌ها...
-                          </span>
-                        </div>
-                      </div>
-                    )}
-
-                    <div ref={messagesEndRef} />
-                  </div>
-
-                  {/* Active Preview Mode Editing Bar */}
-                  {isStagingPreview && (
-                    <div className="px-3 py-2 bg-amber-50 border-t border-amber-200 flex flex-col gap-1.5 shrink-0">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-black text-amber-900 flex items-center gap-1">
-                          <Eye size={13} className="text-amber-600 shrink-0" />
-                          <span>حالت پیش‌نمایش فعال است — تغییرات را در چت بنویسید:</span>
-                        </span>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {onSavePreviewFinal && (
-                            <button
-                              type="button"
-                              onClick={onSavePreviewFinal}
-                              className="bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black px-2 py-0.5 rounded-lg transition cursor-pointer"
-                            >
-                              ذخیره نهایی
-                            </button>
-                          )}
-                          {onCancelPreview && (
-                            <button
-                              type="button"
-                              onClick={onCancelPreview}
-                              className="bg-amber-800 hover:bg-amber-900 text-white text-[10px] font-bold px-2 py-0.5 rounded-lg transition cursor-pointer"
-                            >
-                              لغو
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-                        {[
-                          'روز ۵ شیفت شب دهقان باشه',
-                          'جای شیفت شب ۸ و ۱۰ رو عوض کن',
-                          'روز ۱۲ حیدری کمکی شب باشه',
-                          'دهقان هم دوشنبه‌ها حضور داشته باشه'
-                        ].map((chip, idx) => (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => {
-                              setInputText(chip);
-                              chatInputRef.current?.focus();
-                            }}
-                            className="whitespace-nowrap px-2 py-0.5 rounded-full text-[10px] font-bold bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 transition shrink-0 cursor-pointer"
-                          >
-                            ✏️ {chip}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Quick Preset Prompts */}
-                  {!isStagingPreview && (
-                    <div className="px-3 py-2 bg-slate-50 border-t border-slate-200/70 overflow-x-auto flex items-center gap-1.5 no-scrollbar shrink-0">
-                      {PRESET_PROMPTS.map((p, idx) => (
-                        <button
-                          key={idx}
-                          type="button"
-                          disabled={isLoading}
-                          onClick={() => handleSendMessage(p.text)}
-                          className="whitespace-nowrap px-2.5 py-1 rounded-full text-[10px] font-bold bg-white hover:bg-indigo-50 hover:text-indigo-700 text-slate-700 border border-slate-200/90 shadow-2xs transition shrink-0 cursor-pointer disabled:opacity-50"
-                        >
-                          {p.label}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Input Area */}
-                  <form
-                    onSubmit={e => {
-                      e.preventDefault();
-                      handleSendMessage();
-                    }}
-                    className="p-2.5 bg-white border-t border-slate-200/80 flex items-center gap-1.5 shrink-0"
-                  >
-                    <input
-                      ref={chatInputRef}
-                      type="text"
-                      value={inputText}
-                      onChange={e => setInputText(e.target.value)}
-                      placeholder={
-                        isStagingPreview
-                          ? 'تغییرات پیش‌نمایش را بنویسید (مثلاً: روز ۵ شیفت شب دهقان باشه)...'
-                          : 'مثلاً: شیفت آبان رو بچین طوری که سلیمان فلاح شنبه‌ها حضور داشته باشه...'
-                      }
-                      disabled={isLoading}
-                      className="flex-1 bg-slate-100 hover:bg-slate-50 focus:bg-white text-xs font-medium px-3 py-2 rounded-xl border border-slate-200 focus:outline-hidden focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition placeholder:text-slate-400"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!inputText.trim() || isLoading}
-                      className="w-9 h-9 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 text-white disabled:text-slate-400 flex items-center justify-center transition shadow-2xs shrink-0 cursor-pointer disabled:cursor-not-allowed"
-                      title="ارسال دستور"
-                    >
-                      <Send size={15} className="rotate-180" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIsOpen(false)}
-                      className="px-2.5 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-black text-xs transition cursor-pointer whitespace-nowrap"
-                      title="بستن پنجره چت"
-                    >
-                      بستن
-                    </button>
-                  </form>
-                </>
-              )}
-            </>
+          {isStreaming ? (
+            <button
+              type="button"
+              onClick={stopStreaming}
+              className="h-9 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 transition cursor-pointer whitespace-nowrap"
+              title="توقف تولید پاسخ"
+            >
+              <Square size={12} className="fill-current" />
+              <span>توقف</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => sendMessage(inputValue)}
+              disabled={!inputValue.trim()}
+              className="h-9 w-9 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white flex items-center justify-center shrink-0 transition cursor-pointer"
+              title="ارسال پیام (Enter)"
+            >
+              <Send size={15} className="rotate-180" />
+            </button>
           )}
         </div>
-      )}
-    </>
+        <div className="mt-1.5 px-1 flex items-center justify-between text-[10.5px] text-slate-400">
+          <span>Enter برای ارسال • Shift+Enter خط جدید</span>
+          <span className="tabular-nums">
+            {messages.length > 0
+              ? `${toPersianDigits(String(messages.length))} پیام در این گفتگو`
+              : 'پاسخ‌دهی زنده Gemini'}
+          </span>
+        </div>
+      </div>
+    </div>
   );
 };

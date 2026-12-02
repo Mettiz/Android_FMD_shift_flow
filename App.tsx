@@ -4197,7 +4197,7 @@ const App: React.FC = () => {
         </div>
       )}
 
-      {/* Floating Gemini AI Assistant (Manager Only) */}
+      {/* Floating Gemini AI Chatbot (Manager Only) */}
       {isOwner && showAiAssistant && (
         <GeminiChatbot
           schedule={schedule}
@@ -4205,11 +4205,9 @@ const App: React.FC = () => {
           currentYear={currentYear}
           currentMonthCode={currentMonth.code}
           currentMonthName={currentMonth.name}
-          isStagingPreview={isStagingPreview}
-          onSavePreviewFinal={handleSaveStagingFinal}
-          onCancelPreview={handleCancelStaging}
+          dailyProcesses={dailyProcesses}
+          swapRequests={swapRequests}
           openChatSignal={openChatSignal}
-          onApplyGeneratedMonth={handleApplyAiGeneratedMonth}
           onClose={() => {
             setShowAiAssistant(false);
             try { localStorage.setItem('shiftflow_show_ai_assistant', 'false'); } catch {}

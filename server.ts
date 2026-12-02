@@ -4,6 +4,13 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { FALLBACK_ROSTER_STATE } from './utils/fallbackRoster.ts';
+import {
+  buildShiftFlowSystemInstruction,
+  createGeminiClient,
+  formatGeminiError,
+  normalizeConversation,
+  resolveGeminiModel,
+} from './utils/geminiServer.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1080,98 +1087,260 @@ async function startServer() {
     }
   });
 
-  // POST /api/chat - Multi-turn conversational AI assistant powered by Gemini
+  // POST /api/chat/stream - Multi-turn SSE streaming chatbot powered by Gemini
+  app.post('/api/chat/stream', async (req, res) => {
+    const { messages, modelMode, roleId, liveContext } = req.body || {};
+
+    if (!Array.isArray(messages) || messages.length === 0) {
+      return res.status(400).json({
+        code: 'INVALID_REQUEST',
+        message: 'تاریخچه گفتگو ارسال نشده است.',
+      });
+    }
+
+    const { history, latestMessage } = normalizeConversation(messages);
+    if (!latestMessage) {
+      return res.status(400).json({
+        code: 'EMPTY_MESSAGE',
+        message: 'لطفاً پیام خود را وارد نمایید.',
+      });
+    }
+
+    let ai;
+    try {
+      ai = createGeminiClient();
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      return res.status(formatted.status).json(formatted);
+    }
+
+    const primaryResolved = resolveGeminiModel(modelMode, latestMessage, history.length);
+    const systemInstruction = buildShiftFlowSystemInstruction(roleId, liveContext);
+
+    // Prepare SSE stream headers
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof (res as any).flushHeaders === 'function') {
+      (res as any).flushHeaders();
+    }
+
+    // Track actual client disconnect via response stream close (not req close, which fires after body parse)
+    let clientDisconnected = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientDisconnected = true;
+      }
+    });
+
+    const writeEvent = (event: string, data: Record<string, unknown>) => {
+      if (clientDisconnected || res.writableEnded) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    // Keep SSE connection alive across reverse proxies while reasoning models think
+    const keepAliveTimer = setInterval(() => {
+      if (!clientDisconnected && !res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
+    }, 8000);
+
+    const cleanup = () => {
+      clearInterval(keepAliveTimer);
+      if (!res.writableEnded) {
+        res.end();
+      }
+    };
+
+    // In 'auto' mode, if gemini-4-hydrogen is transiently overloaded (503), fail over to real gemini-3.1-flash-lite
+    const executionCandidates = [primaryResolved];
+    if (
+      (!modelMode || modelMode === 'auto') &&
+      primaryResolved.model === 'gemini-4-hydrogen'
+    ) {
+      executionCandidates.push({
+        model: 'gemini-3.1-flash-lite',
+        tierLabel: 'خودکار ← Flash-Lite (پشتیبان سریع)',
+      });
+    }
+
+    let streamedAnyChunk = false;
+    let lastError: any = null;
+
+    for (const candidate of executionCandidates) {
+      if (clientDisconnected) break;
+
+      writeEvent('meta', {
+        model: candidate.model,
+        tierLabel: candidate.tierLabel,
+        roleId: roleId || 'operations_chief',
+        timestamp: new Date().toISOString(),
+      });
+
+      const maxAttempts = 2;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          const chat = ai.chats.create({
+            model: candidate.model,
+            history,
+            config: {
+              systemInstruction,
+              ...(candidate.thinkingLevel
+                ? { thinkingConfig: { thinkingLevel: candidate.thinkingLevel } }
+                : {}),
+            },
+          });
+
+          const streamResponse = await chat.sendMessageStream({
+            message: latestMessage,
+          });
+
+          for await (const chunk of streamResponse) {
+            if (clientDisconnected) break;
+            const textPart = chunk?.text;
+            if (typeof textPart === 'string' && textPart.length > 0) {
+              streamedAnyChunk = true;
+              writeEvent('chunk', { text: textPart });
+            }
+          }
+
+          if (!clientDisconnected) {
+            if (!streamedAnyChunk) {
+              writeEvent('error', {
+                status: 502,
+                code: 'EMPTY_RESPONSE',
+                message: 'مدل Gemini پاسخ متنی برنگرداند. لطفاً دوباره تلاش کنید.',
+              });
+            } else {
+              writeEvent('done', {
+                model: candidate.model,
+                tierLabel: candidate.tierLabel,
+                timestamp: new Date().toISOString(),
+              });
+            }
+          }
+          cleanup();
+          return;
+        } catch (err: any) {
+          lastError = err;
+          const formatted = formatGeminiError(err);
+          const isTransient =
+            formatted.status >= 500 || formatted.code === 'MODEL_OVERLOADED';
+          if (!streamedAnyChunk && isTransient && attempt < maxAttempts && !clientDisconnected) {
+            await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
+            continue;
+          }
+          console.error(`[Gemini Stream API] Error (${candidate.model}):`, err?.message || err);
+          if (streamedAnyChunk || !isTransient) {
+            if (!clientDisconnected) {
+              writeEvent('error', {
+                status: formatted.status,
+                code: formatted.code,
+                message: formatted.message,
+              });
+            }
+            cleanup();
+            return;
+          }
+          // Break inner retry loop to try next real Gemini candidate (in auto mode)
+          break;
+        }
+      }
+    }
+
+    if (!clientDisconnected && lastError) {
+      const formatted = formatGeminiError(lastError);
+      writeEvent('error', {
+        status: formatted.status,
+        code: formatted.code,
+        message: formatted.message,
+      });
+    }
+    cleanup();
+  });
+
+  // POST /api/chat - Multi-turn JSON chatbot endpoint powered by Gemini
   app.post('/api/chat', async (req, res) => {
     try {
-      const { messages, complexity, scheduleContext } = req.body;
-      if (!messages || !Array.isArray(messages)) {
-        return res.status(200).json({
-          reply: 'لطفاً پیام خود را وارد نمایید.',
-          modelUsed: 'gemini-3.8-flash',
-          timestamp: new Date().toISOString()
+      const { messages, modelMode, roleId, liveContext } = req.body || {};
+      if (!Array.isArray(messages) || messages.length === 0) {
+        return res.status(400).json({
+          code: 'INVALID_REQUEST',
+          message: 'تاریخچه گفتگو ارسال نشده است.',
         });
       }
 
-      const { GoogleGenAI } = await import('@google/genai');
-      const apiKey = process.env.GEMINI_API_KEY || '';
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          }
-        }
-      });
+      const { history, latestMessage } = normalizeConversation(messages);
+      if (!latestMessage) {
+        return res.status(400).json({
+          code: 'EMPTY_MESSAGE',
+          message: 'لطفاً پیام خود را وارد نمایید.',
+        });
+      }
 
-      const candidateModels = ['gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+      const ai = createGeminiClient();
+      const primaryResolved = resolveGeminiModel(modelMode, latestMessage, history.length);
+      const systemInstruction = buildShiftFlowSystemInstruction(roleId, liveContext);
 
-      // Format conversation history for Gemini API
-      const contents = messages.map((m: any) => ({
-        role: m.role === 'assistant' || m.role === 'model' ? 'model' : 'user',
-        parts: [{ text: typeof m.content === 'string' ? m.content : (m.text || '') }]
-      }));
+      const candidates = [primaryResolved];
+      if (
+        (!modelMode || modelMode === 'auto') &&
+        primaryResolved.model === 'gemini-4-hydrogen'
+      ) {
+        candidates.push({
+          model: 'gemini-3.1-flash-lite',
+          tierLabel: 'خودکار ← Flash-Lite (پشتیبان سریع)',
+        });
+      }
 
-      const contextSummary = scheduleContext
-        ? `\nاطلاعات فعلی سامانه:\n- کارشناسان فعال شیفت: ${(scheduleContext.shiftWorkers || []).join('، ')}\n- سرپرستان: ${(scheduleContext.supervisors || []).join('، ')}\n- ماه جاری تقویم: ${scheduleContext.currentMonthName || ''} ${scheduleContext.currentYear || 1405}${scheduleContext.generatedSummary ? `\n- خلاصه برنامه چیده‌شده توسط موتور زمان‌بندی هوشمند:\n${scheduleContext.generatedSummary}` : ''}`
-        : '';
+      let lastErr: any = null;
+      for (const candidate of candidates) {
+        try {
+          const chat = ai.chats.create({
+            model: candidate.model,
+            history,
+            config: {
+              systemInstruction,
+              ...(candidate.thinkingLevel
+                ? { thinkingConfig: { thinkingLevel: candidate.thinkingLevel } }
+                : {}),
+            },
+          });
 
-      const systemInstruction = `شما دستیار هوشمند و برنامه‌ریز ارشد شیفت (ShiftFlow AI) در کارخانه تولید واکسن تب برفکی هستید.
-وظایف اصلی شما:
-۱. کمک به مدیر در چیدن هوشمند شیفت‌های ماهانه با رعایت عدالت (برابری شیفت‌های شب و روز و ساعت وزنی با ضریب ۱.۵ برای شیفت شب) و رعایت شروط حضور کارشناسان.
-۲. قانون حضور کارشناسان در کارخانه: هر کارشناس برای اینکه در یک روز خاص هفته (مثلاً شنبه یا دوشنبه) صبح سر کار حضور داشته باشد، نباید شب قبل از آن (مثلاً جمعه شب برای شنبه، یا یک‌شنبه شب برای دوشنبه) و شبِ خود آن روز (مثلاً شنبه شب یا دوشنبه شب) شیفت شب باشد، زیرا روز بعد از شیفت شب استراحت (آف) است. همچنین طبق قانون چرخش کارخانه، هر کس شب کاری داشته باشد ۲ روز بعد شیفت روز خواهد بود.
-۳. راهنمایی تخصصی درباره فرآیندهای تولید بیولوژیک (CIP, SIP, PHT، کشت سلول BHK-21، تلقیح ویروس و فرمولاسیون).
-۴. اگر موتور زمان‌بندی هوشمند برنامه جدیدی تولید کرده است (در بخش خلاصه برنامه چیده‌شده)، توضیح دهید که برنامه بر اساس ملاحظات مدیر و با رعایت عدالت چیده شده و از طریق کارت داخل چت در تقویم اعمال گردیده است.
-پاسخ‌ها را کوتاه، دقیق، مودبانه و به زبان فارسی ارائه دهید.${contextSummary}`;
+          const response = await chat.sendMessage({
+            message: latestMessage,
+          });
 
-      let replyText = '';
-      let usedModel = candidateModels[0];
-
-      if (apiKey) {
-        for (const modelName of candidateModels) {
-          try {
-            const timeoutPromise = new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error('AI request timeout')), 5000)
-            );
-            const generatePromise = ai.models.generateContent({
-              model: modelName,
-              contents,
-              config: {
-                systemInstruction,
-                temperature: 0.5,
-              }
+          const replyText = (response?.text || '').trim();
+          if (!replyText) {
+            return res.status(502).json({
+              code: 'EMPTY_RESPONSE',
+              message: 'پاسخی از مدل Gemini دریافت نشد. لطفاً دوباره تلاش کنید.',
             });
-            const response = await Promise.race([generatePromise, timeoutPromise]);
-            if (response && response.text) {
-              replyText = response.text;
-              usedModel = modelName;
-              break;
-            }
-          } catch (err: any) {
-            console.warn(`[Gemini API] Candidate model ${modelName} notice:`, err?.message || err);
+          }
+
+          return res.status(200).json({
+            reply: replyText,
+            modelUsed: candidate.model,
+            tierLabel: candidate.tierLabel,
+            timestamp: new Date().toISOString(),
+          });
+        } catch (err: any) {
+          lastErr = err;
+          const formatted = formatGeminiError(err);
+          if (!(formatted.status >= 500 || formatted.code === 'MODEL_OVERLOADED')) {
+            throw err;
           }
         }
       }
 
-      if (!replyText) {
-        if (scheduleContext?.generatedSummary) {
-          replyText = `✅ برنامه شیفت **${scheduleContext.targetMonthLabel || ''}** با رعایت کامل ملاحظات تعیین‌شده و توازن عدالت ساعات کاری چیده شد:\n\n${scheduleContext.generatedSummary}\n\nمی‌توانید از کارت زیر جزئیات سهم هر کارشناس را مشاهده کرده یا برنامه را در تقویم اصلی ذخیره نمایید.`;
-        } else {
-          replyText = 'من آماده کمک به شما در چیدن هوشمند شیفت‌ها هستم. کافی است ماه مورد نظر و ملاحظات حضور کارشناسان (مثلاً: «شیفت آبان رو بچین طوری که سلیمان فلاح شنبه‌ها سرکار حضور داشته باشه و دهقان دوشنبه‌ها باشه») را بنویسید یا از تب «فرم چیدمان شیفت» در بالای همین پنجره استفاده کنید.';
-        }
-      }
-
-      res.status(200).json({
-        reply: replyText,
-        modelUsed: usedModel,
-        timestamp: new Date().toISOString()
-      });
+      throw lastErr || new Error('Gemini request failed');
     } catch (err: any) {
-      console.warn('[Gemini API] Request notice:', err?.message || err);
-      res.status(200).json({
-        reply: 'درخواست شما پردازش شد. در صورت نیاز به چیدمان شیفت ماهانه، ملاحظات کارشناسان را وارد کنید تا برنامه به‌صورت خودکار و عادلانه تنظیم شود.',
-        modelUsed: 'gemini-3.8-flash',
-        timestamp: new Date().toISOString()
-      });
+      const formatted = formatGeminiError(err);
+      console.error('[Gemini Chat API] Error:', err?.message || err);
+      return res.status(formatted.status).json(formatted);
     }
   });
 
