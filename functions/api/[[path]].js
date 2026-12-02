@@ -4,8 +4,6 @@
  * and mirrors seamlessly with Firestore REST and the ShiftFlow Worker relay.
  */
 
-import { handleEdgeGeminiChat } from '../_geminiEdge.js';
-
 const FIRESTORE_DOC_URL =
   'https://firestore.googleapis.com/v1/projects/beaming-source-hcbh2/databases/ai-studio-fmdproductionshi-3f0608ec-b995-44d1-a9c8-f98c589f0e16/documents/roster_state/current';
 const WORKER_RELAY_BASE = 'https://fmd-shift-flow.mehdi8705-68c.workers.dev';
@@ -693,19 +691,320 @@ async function writeToWorkerRelay(data, requestUrl, isReset = false, clientId = 
   }
 }
 
+const PAGES_GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+const PAGES_GEMINI_MODES = new Set([
+  'auto',
+  'hydrogen-high',
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
+]);
+const PAGES_GEMINI_PERSONAS = {
+  operations_chief: `شما «دستیار جامع مدیریت ShiftFlow FMD» در کارخانه تولید واکسن تب برفکی (FMD) هستید.
+نقش شما کمک دقیق، تحلیلی و اجرایی به مدیر تولید در دو حوزه هم‌زمان است:
+۱) مدیریت و تحلیل شیفت‌های کارشناسان (عدالت توزیع روزکار/شب‌کار، ساعات وزنی، کشف و رفع تداخل‌ها و خستگی کاری، بررسی اثر جابه‌جایی شیفت‌ها).
+۲) مشاوره و پایش فرآیندهای تولید بیولوژیک (CIP، SIP، PHT، کشت سلول BHK-21، تلقیح سویه‌های ویروس، این‌اکتیویشن، کلدروم و فرمولاسیون) و هماهنگی آن‌ها با نیروی انسانی شیفت.`,
+  shift_analyst: `شما «تحلیل‌گر ارشد شیفت و عدالت کاری» در سامانه ShiftFlow FMD هستید.
+تمرکز اصلی شما تحلیل دقیق ریاضی و عملیاتی جدول شیفت ماهانه است:
+- محاسبه و مقایسه توازن شیفت‌ها بر اساس وزن‌های استاندارد کارخانه (شیفت روز = ۱۱ ساعت، شیفت شب = ۱۳ ساعت با ضریب ۱.۵ برای عدالت وزنی).
+- شناسایی دقیق تداخل‌های خطرناک و ارائه راهکار جایگزین بدون ایجاد تداخل جدید.
+- بررسی تأثیر درخواست‌های جابه‌جایی شیفت بر تعادل کل ماه و خستگی افراد.`,
+  bioprocess_advisor: `شما «مشاور تخصصی فرآیندهای تولید و بیوراکتور (FMD)» در کارخانه واکسن تب برفکی هستید.
+تمرکز اصلی شما پایش و راهنمایی عملیات بیوپروسس (CIP، SIP، PHT، کشت سلول BHK-21، تلقیح سویه‌ها، این‌اکتیویشن، کلدروم و فرمولاسیون) و تطبیق آن با کارشناسان شیفت است.`,
+};
+
+function resolvePagesGeminiModel(requestedMode, latestUserText, turnCount) {
+  const mode = typeof requestedMode === 'string' && PAGES_GEMINI_MODES.has(requestedMode) ? requestedMode : 'auto';
+  if (mode === 'gemini-3.1-flash-lite') {
+    return { model: 'gemini-3.1-flash-lite', tierLabel: 'Gemini 3.1 Flash-Lite (سریع)' };
+  }
+  if (mode === 'gemini-4-hydrogen') {
+    return { model: 'gemini-4-hydrogen', thinkingLevel: 'MEDIUM', tierLabel: 'Gemini 4 Hydrogen (عمومی)' };
+  }
+  if (mode === 'hydrogen-high') {
+    return { model: 'gemini-4-hydrogen', thinkingLevel: 'HIGH', tierLabel: 'Gemini 4 Hydrogen (استدلال عمیق)' };
+  }
+  const normalized = (latestUserText || '').trim();
+  const deepKeywords = /(تحلیل|عدالت|بهینه‌?سازی|بهینه|تداخل|خستگی|مقایسه|برنامه‌?ریزی|پیشنهاد جایگزین|سناریو|گلوگاه|ریسک|علت|چیدمان|آمار کامل|گزارش جامع|بازبینی|طراحی|استراتژی)/;
+  const quickKeywords = /^(سلام|خوبی|ممنون|مرسی|خلاصه|کی شیفته|امروز کی|فردا کی|تعداد|لیست کوتاه|بله|خیر)/;
+  if (normalized.length <= 45 && quickKeywords.test(normalized) && !deepKeywords.test(normalized)) {
+    return { model: 'gemini-3.1-flash-lite', tierLabel: 'خودکار ← Flash-Lite (سریع)' };
+  }
+  if (deepKeywords.test(normalized) || normalized.length >= 160 || turnCount >= 8) {
+    return { model: 'gemini-4-hydrogen', thinkingLevel: 'HIGH', tierLabel: 'خودکار ← Hydrogen (استدلال عمیق)' };
+  }
+  return { model: 'gemini-4-hydrogen', thinkingLevel: 'MEDIUM', tierLabel: 'خودکار ← Hydrogen (عمومی)' };
+}
+
+function buildPagesGeminiSystemInstruction(roleId, liveContext) {
+  const baseRole = PAGES_GEMINI_PERSONAS[roleId] || PAGES_GEMINI_PERSONAS.operations_chief;
+  const styleRules = `
+قوانین پاسخ‌دهی:
+- همیشه به زبان فارسی رسمی، شفاف، منظم و کاربردی پاسخ دهید.
+- فقط به داده‌های واقعی ارائه‌شده در بخش «وضعیت زنده کارخانه» استناد کنید و داده ساختگی تولید نکنید.
+- برای گزارش‌های مقایسه‌ای یا پیشنهادها از فهرست یا جدول فشرده استفاده کنید.`;
+
+  if (!liveContext) {
+    return `${baseRole}\n${styleRules}\n\nتوجه: اتصال به داده‌های زنده جدول در این پیام خاموش است.`;
+  }
+  const sections = [];
+  sections.push(`ماه جاری تقویم: ${liveContext.currentMonthName || ''} ${liveContext.currentYear || ''}${liveContext.todayJalali ? ` | امروز: ${liveContext.todayJalali}` : ''}`);
+  if (Array.isArray(liveContext.shiftWorkers) && liveContext.shiftWorkers.length) {
+    sections.push(`کارشناسان فعال شیفت (${liveContext.shiftWorkers.length} نفر): ${liveContext.shiftWorkers.join('، ')}`);
+  }
+  if (Array.isArray(liveContext.supervisors) && liveContext.supervisors.length) {
+    sections.push(`سرپرستان آنکال (${liveContext.supervisors.length} نفر): ${liveContext.supervisors.join('، ')}`);
+  }
+  if (liveContext.workerStatsSummary) sections.push(`آمار عدالت و ساعات شیفت ماه جاری:\n${liveContext.workerStatsSummary}`);
+  if (liveContext.conflictsSummary) sections.push(`هشدارهای تداخل و خستگی شیفت:\n${liveContext.conflictsSummary}`);
+  if (liveContext.swapRequestsSummary) sections.push(`درخواست‌های جابه‌جایی شیفت:\n${liveContext.swapRequestsSummary}`);
+  if (liveContext.processesSummary) sections.push(`پروسه‌های تولید ماه جاری:\n${liveContext.processesSummary}`);
+  if (liveContext.scheduleSummary) sections.push(`جدول شیفت ماه جاری:\n${liveContext.scheduleSummary}`);
+
+  return `${baseRole}\n${styleRules}\n\n=== وضعیت زنده کارخانه (ShiftFlow Live Snapshot) ===\n${sections.join('\n\n')}`;
+}
+
+function normalizePagesChatContents(messages) {
+  const cleaned = [];
+  for (const raw of messages) {
+    const text = (typeof raw?.content === 'string' ? raw.content : raw?.text || '').trim();
+    if (!text) continue;
+    const role = raw.role === 'model' || raw.role === 'assistant' ? 'model' : 'user';
+    if (cleaned.length > 0 && cleaned[cleaned.length - 1].role === role) {
+      cleaned[cleaned.length - 1].text += `\n\n${text}`;
+    } else {
+      cleaned.push({ role, text });
+    }
+  }
+  while (cleaned.length > 0 && cleaned[0].role !== 'user') cleaned.shift();
+  const bounded = cleaned.slice(-25);
+  while (bounded.length > 0 && bounded[0].role !== 'user') bounded.shift();
+  if (bounded.length === 0 || bounded[bounded.length - 1].role !== 'user') {
+    return { contents: [], latestMessage: '' };
+  }
+  return {
+    contents: bounded.map((t) => ({ role: t.role, parts: [{ text: t.text }] })),
+    latestMessage: bounded[bounded.length - 1].text,
+  };
+}
+
+function formatPagesGeminiError(status, rawText) {
+  const msg = String(rawText || '');
+  if (status === 403 || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID')) {
+    return { status: 403, code: 'API_KEY_ERROR', message: 'کلید Gemini API نامعتبر است یا دسترسی لازم را ندارد.' };
+  }
+  if (status === 429 || msg.includes('RESOURCE_EXHAUSTED') || msg.toLowerCase().includes('quota')) {
+    return { status: 429, code: 'RATE_LIMIT', message: 'سهمیه یا محدودیت نرخ درخواست Gemini موقتاً تکمیل شده است. کمی بعد دوباره تلاش کنید یا مدل سریع را انتخاب نمایید.' };
+  }
+  if (status === 503 || msg.includes('UNAVAILABLE') || msg.toLowerCase().includes('high demand')) {
+    return { status: 503, code: 'MODEL_OVERLOADED', message: 'این مدل Gemini در این لحظه شلوغ است. چند ثانیه دیگر «تلاش مجدد» را بزنید یا مدل «سریع — Flash-Lite» را انتخاب کنید.' };
+  }
+  if (status === 404 || msg.includes('NOT_FOUND')) {
+    return { status: 404, code: 'MODEL_NOT_FOUND', message: 'مدل درخواستی Gemini در دسترس نبود.' };
+  }
+  return { status: status >= 400 && status < 600 ? status : 502, code: 'GEMINI_UPSTREAM_ERROR', message: `خطا در ارتباط با سرویس Gemini (کد ${status || 502}).` };
+}
+
+function extractPagesCandidateText(payload) {
+  const parts = payload?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return '';
+  let out = '';
+  for (const part of parts) {
+    if (part && !part.thought && typeof part.text === 'string') out += part.text;
+  }
+  return out;
+}
+
+async function handlePagesGeminiChat(request, env, url) {
+  const isHealth = url.pathname.endsWith('/health') || url.searchParams.get('action') === 'health';
+  if (request.method === 'GET' && isHealth) {
+    return jsonResponse({
+      status: 'ok',
+      chatEnabled: true,
+      hasApiKey: Boolean(env?.GEMINI_API_KEY && String(env.GEMINI_API_KEY).trim()),
+      platform: 'cloudflare-pages-function',
+      serverTime: new Date().toISOString(),
+    });
+  }
+
+  if (request.method !== 'POST') {
+    return jsonResponse({ code: 'METHOD_NOT_ALLOWED', message: 'فقط درخواست POST پشتیبانی می‌شود.' }, 405);
+  }
+
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ code: 'INVALID_JSON', message: 'ساختار پیام ارسالی نامعتبر است.' }, 400);
+  }
+
+  const apiKey = env?.GEMINI_API_KEY ? String(env.GEMINI_API_KEY).trim() : '';
+  if (!apiKey) {
+    // If Pages env lacks GEMINI_API_KEY, check if the Worker relay has it configured
+    if (!isSameWorkerOrigin(request.url)) {
+      try {
+        const probeRes = await fetch(`${WORKER_RELAY_BASE}/api/chat/health?_t=${Date.now()}`);
+        if (probeRes.ok) {
+          const probeJson = await probeRes.json();
+          if (probeJson?.chatEnabled && probeJson?.hasApiKey) {
+            const targetPath = url.pathname.endsWith('/stream') ? '/api/chat/stream' : '/api/chat';
+            return fetch(`${WORKER_RELAY_BASE}${targetPath}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body),
+            });
+          }
+        }
+      } catch {}
+    }
+    return jsonResponse(
+      {
+        status: 503,
+        code: 'MISSING_API_KEY',
+        message: 'متغیر GEMINI_API_KEY در تنظیمات Cloudflare Pages (Settings → Environment variables) ثبت نشده است.',
+      },
+      503
+    );
+  }
+
+  const { messages, modelMode, roleId, liveContext } = body || {};
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return jsonResponse({ code: 'INVALID_REQUEST', message: 'تاریخچه گفتگو ارسال نشده است.' }, 400);
+  }
+  const { contents, latestMessage } = normalizePagesChatContents(messages);
+  if (!latestMessage) {
+    return jsonResponse({ code: 'EMPTY_MESSAGE', message: 'لطفاً پیام خود را وارد نمایید.' }, 400);
+  }
+
+  const primary = resolvePagesGeminiModel(modelMode, latestMessage, contents.length);
+  const systemInstruction = buildPagesGeminiSystemInstruction(roleId, liveContext);
+  const candidates = [primary];
+  if ((!modelMode || modelMode === 'auto') && primary.model === 'gemini-4-hydrogen') {
+    candidates.push({ model: 'gemini-3.1-flash-lite', tierLabel: 'خودکار ← Flash-Lite (پشتیبان سریع)' });
+  }
+
+  const buildPayload = (cand) => {
+    const reqPayload = { systemInstruction: { parts: [{ text: systemInstruction }] }, contents };
+    if (cand.thinkingLevel) reqPayload.generationConfig = { thinkingConfig: { thinkingLevel: cand.thinkingLevel } };
+    return JSON.stringify(reqPayload);
+  };
+
+  if (!url.pathname.endsWith('/stream')) {
+    let lastErr = null;
+    for (const cand of candidates) {
+      try {
+        const res = await fetch(`${PAGES_GEMINI_API_BASE}/${cand.model}:generateContent`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey, 'User-Agent': 'aistudio-build' },
+          body: buildPayload(cand),
+        });
+        const rawText = await res.text();
+        if (!res.ok) {
+          lastErr = formatPagesGeminiError(res.status, rawText);
+          if (lastErr.status >= 500 || lastErr.code === 'MODEL_OVERLOADED') continue;
+          return jsonResponse(lastErr, lastErr.status);
+        }
+        const reply = extractPagesCandidateText(JSON.parse(rawText)).trim();
+        if (!reply) return jsonResponse({ code: 'EMPTY_RESPONSE', message: 'پاسخی از مدل Gemini دریافت نشد.' }, 502);
+        return jsonResponse({ reply, modelUsed: cand.model, tierLabel: cand.tierLabel, timestamp: new Date().toISOString() });
+      } catch (err) {
+        lastErr = formatPagesGeminiError(502, err?.message || String(err));
+      }
+    }
+    return jsonResponse(lastErr || { code: 'GEMINI_UPSTREAM_ERROR', message: 'خطا در ارتباط با Gemini.' }, lastErr?.status || 502);
+  }
+
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      const sendEvent = (event, data) => {
+        controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      };
+      let streamedAnyChunk = false;
+      let lastErr = null;
+
+      for (const cand of candidates) {
+        sendEvent('meta', { model: cand.model, tierLabel: cand.tierLabel, roleId: roleId || 'operations_chief', timestamp: new Date().toISOString() });
+        try {
+          const upstream = await fetch(`${PAGES_GEMINI_API_BASE}/${cand.model}:streamGenerateContent?alt=sse`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey, 'User-Agent': 'aistudio-build' },
+            body: buildPayload(cand),
+          });
+          if (!upstream.ok || !upstream.body) {
+            const errText = await upstream.text().catch(() => '');
+            lastErr = formatPagesGeminiError(upstream.status, errText);
+            if (!streamedAnyChunk && (lastErr.status >= 500 || lastErr.code === 'MODEL_OVERLOADED')) continue;
+            sendEvent('error', lastErr);
+            controller.close();
+            return;
+          }
+          const reader = upstream.body.getReader();
+          const decoder = new TextDecoder('utf-8');
+          let buf = '';
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const blocks = buf.split('\n\n');
+            buf = blocks.pop() || '';
+            for (const block of blocks) {
+              const dataLines = block.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim());
+              if (!dataLines.length) continue;
+              const rawJson = dataLines.join('\n');
+              if (rawJson === '[DONE]') continue;
+              try {
+                const chunkText = extractPagesCandidateText(JSON.parse(rawJson));
+                if (chunkText) {
+                  streamedAnyChunk = true;
+                  sendEvent('chunk', { text: chunkText });
+                }
+              } catch {}
+            }
+          }
+          if (streamedAnyChunk) {
+            sendEvent('done', { model: cand.model, tierLabel: cand.tierLabel, timestamp: new Date().toISOString() });
+            controller.close();
+            return;
+          }
+          lastErr = { status: 502, code: 'EMPTY_RESPONSE', message: 'مدل Gemini پاسخ متنی برنگرداند.' };
+        } catch (err) {
+          lastErr = formatPagesGeminiError(502, err?.message || String(err));
+          if (streamedAnyChunk) {
+            sendEvent('error', lastErr);
+            controller.close();
+            return;
+          }
+        }
+      }
+      sendEvent('error', lastErr || { status: 502, code: 'GEMINI_UPSTREAM_ERROR', message: 'خطا در ارتباط با Gemini.' });
+      controller.close();
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      ...CORS_HEADERS,
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+    },
+  });
+}
+
 export async function onRequest(context) {
   const { request, env } = context;
   const url = new URL(request.url);
 
-  if (url.pathname.startsWith('/api/chat')) {
-    return handleEdgeGeminiChat(request, env, url.pathname.endsWith('/stream'));
-  }
-
-  const db = resolveD1Binding(env);
-
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
+
+  if (url.pathname === '/api/chat' || url.pathname.startsWith('/api/chat/')) {
+    return handlePagesGeminiChat(request, env, url);
+  }
+
+  const db = resolveD1Binding(env);
 
   const action = url.searchParams.get('action');
   const isHealth = url.pathname.includes('/health') || action === 'health';
