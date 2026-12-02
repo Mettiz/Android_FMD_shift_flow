@@ -942,8 +942,14 @@ async function handleWorkerGeminiChat(request, env, url) {
   const primary = resolveWorkerGeminiModel(modelMode, latestMessage, contents.length);
   const systemInstruction = buildWorkerGeminiSystemInstruction(roleId, liveContext);
   const candidates = [primary];
-  if ((!modelMode || modelMode === 'auto') && primary.model === 'gemini-4-hydrogen') {
-    candidates.push({ model: 'gemini-3.1-flash-lite', tierLabel: 'خودکار ← Flash-Lite (پشتیبان سریع)' });
+  if (primary.model === 'gemini-4-hydrogen') {
+    candidates.push({
+      model: 'gemini-3.1-flash-lite',
+      tierLabel:
+        !modelMode || modelMode === 'auto'
+          ? 'خودکار ← Flash-Lite (پشتیبان سریع)'
+          : 'Gemini 3.1 Flash-Lite (پشتیبان خودکار)',
+    });
   }
 
   const buildPayload = (cand) => {
@@ -968,7 +974,10 @@ async function handleWorkerGeminiChat(request, env, url) {
           return jsonResponse(lastErr, lastErr.status);
         }
         const reply = extractWorkerCandidateText(JSON.parse(rawText)).trim();
-        if (!reply) return jsonResponse({ code: 'EMPTY_RESPONSE', message: 'پاسخی از مدل Gemini دریافت نشد.' }, 502);
+        if (!reply) {
+          lastErr = { status: 502, code: 'EMPTY_RESPONSE', message: 'پاسخی از مدل Gemini دریافت نشد.' };
+          continue;
+        }
         return jsonResponse({ reply, modelUsed: cand.model, tierLabel: cand.tierLabel, timestamp: new Date().toISOString() });
       } catch (err) {
         lastErr = formatWorkerGeminiError(502, err?.message || String(err));
@@ -985,6 +994,21 @@ async function handleWorkerGeminiChat(request, env, url) {
       };
       let streamedAnyChunk = false;
       let lastErr = null;
+
+      const parseSseBlock = (block, onText) => {
+        const dataLines = block
+          .split('\n')
+          .map((l) => l.trim())
+          .filter((l) => l.startsWith('data:'))
+          .map((l) => l.slice(5).trim());
+        if (!dataLines.length) return;
+        const rawJson = dataLines.join('\n');
+        if (!rawJson || rawJson === '[DONE]') return;
+        try {
+          const chunkText = extractWorkerCandidateText(JSON.parse(rawJson));
+          if (chunkText) onText(chunkText);
+        } catch {}
+      };
 
       for (const cand of candidates) {
         sendEvent('meta', { model: cand.model, tierLabel: cand.tierLabel, roleId: roleId || 'operations_chief', timestamp: new Date().toISOString() });
@@ -1009,20 +1033,24 @@ async function handleWorkerGeminiChat(request, env, url) {
             const { value, done } = await reader.read();
             if (done) break;
             buf += decoder.decode(value, { stream: true });
+            buf = buf.replace(/\r\n/g, '\n');
             const blocks = buf.split('\n\n');
             buf = blocks.pop() || '';
             for (const block of blocks) {
-              const dataLines = block.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim());
-              if (!dataLines.length) continue;
-              const rawJson = dataLines.join('\n');
-              if (rawJson === '[DONE]') continue;
-              try {
-                const chunkText = extractWorkerCandidateText(JSON.parse(rawJson));
-                if (chunkText) {
-                  streamedAnyChunk = true;
-                  sendEvent('chunk', { text: chunkText });
-                }
-              } catch {}
+              parseSseBlock(block, (chunkText) => {
+                streamedAnyChunk = true;
+                sendEvent('chunk', { text: chunkText });
+              });
+            }
+          }
+          buf += decoder.decode();
+          buf = buf.replace(/\r\n/g, '\n').trim();
+          if (buf) {
+            for (const block of buf.split('\n\n')) {
+              parseSseBlock(block, (chunkText) => {
+                streamedAnyChunk = true;
+                sendEvent('chunk', { text: chunkText });
+              });
             }
           }
           if (streamedAnyChunk) {

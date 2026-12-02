@@ -197,8 +197,24 @@ function formatTimeFa(iso: string): string {
   }
 }
 
+function isolateLatinSegments(segment: string, keyPrefix: string): React.ReactNode[] {
+  const parts = segment.split(/([A-Za-z0-9_./:-]+(?:\s+[A-Za-z0-9_./:-]+)*)/g);
+  return parts.map((part, i) => {
+    if (!part) return null;
+    if (/^[A-Za-z0-9_./:-]/.test(part) && /[A-Za-z]/.test(part)) {
+      return (
+        <bdi key={`${keyPrefix}-l-${i}`} dir="ltr" className="inline-block mx-0.5 font-sans">
+          {part}
+        </bdi>
+      );
+    }
+    return part;
+  });
+}
+
 /**
- * Renders inline markdown (**bold**, `code`) safely as React nodes without innerHTML.
+ * Renders inline markdown (**bold**, `code`) safely as React nodes without innerHTML,
+ * while isolating Latin words with <bdi dir="ltr"> so Persian RTL sentences never scramble.
  */
 function renderInlineText(text: string, keyPrefix: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
@@ -209,31 +225,29 @@ function renderInlineText(text: string, keyPrefix: string): React.ReactNode[] {
 
   while ((match = tokenRegex.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
+      nodes.push(...isolateLatinSegments(text.slice(lastIndex, match.index), `${keyPrefix}-t-${idx}`));
     }
     const token = match[0];
     if (token.startsWith('**') && token.endsWith('**')) {
       nodes.push(
         <strong key={`${keyPrefix}-b-${idx++}`} className="font-extrabold text-slate-900">
-          {token.slice(2, -2)}
+          {isolateLatinSegments(token.slice(2, -2), `${keyPrefix}-bs-${idx}`)}
         </strong>
       );
     } else if (token.startsWith('`') && token.endsWith('`')) {
       nodes.push(
-        <code
-          key={`${keyPrefix}-c-${idx++}`}
-          dir="ltr"
-          className="inline-block px-1.5 py-0.5 mx-0.5 rounded bg-slate-200/80 text-slate-900 font-mono text-[11px]"
-        >
-          {token.slice(1, -1)}
-        </code>
+        <bdi key={`${keyPrefix}-c-${idx++}`} dir="ltr" className="inline-block mx-0.5">
+          <code className="px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-900 font-mono text-[11px]">
+            {token.slice(1, -1)}
+          </code>
+        </bdi>
       );
     }
     lastIndex = match.index + token.length;
   }
 
   if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
+    nodes.push(...isolateLatinSegments(text.slice(lastIndex), `${keyPrefix}-end`));
   }
 
   return nodes;
@@ -707,8 +721,16 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
 
           if (!response) {
             const guidanceMsg = anySupportedWithoutKey
-              ? 'سرور ابری Cloudflare Pages شما متصل و آماده است، اما متغیر GEMINI_API_KEY هنوز در کلودفلر ثبت نشده است (در محیط پیش‌نمایش AI Studio این کلید خودکار است، اما برای لینک گیت‌هاب، کلودفلر و اندروید باید در پنل کلودفلر → Workers & Pages → android-fmd-shift-flow → Settings → Variables and Secrets متغیر GEMINI_API_KEY را اضافه و یک بار Redeploy کنید).'
-              : 'سرور فعلی از مسیر /api/chat پشتیبانی نمی‌کند. لطفاً آخرین تغییرات را به گیت‌هاب Push کنید تا Cloudflare Pages به‌روز شود و متغیر GEMINI_API_KEY را در تنظیمات کلودفلر ثبت نمایید.';
+              ? [
+                  'سرور کلودفلر شما متصل است، اما کلید هوش مصنوعی در پروژه اصلی ثبت نشده است.',
+                  'در پنل کلودفلر این مراحل را انجام دهید:',
+                  '۱) وارد بخش Workers & Pages شوید.',
+                  '۲) روی پروژه android-fmd-shift-flow کلیک کنید.',
+                  '۳) وارد تب Settings و بخش Variables and Secrets شوید.',
+                  '۴) متغیر GEMINI_API_KEY را اضافه و ذخیره کنید.',
+                  '۵) در تب Deployments گزینه Retry deployment را بزنید.',
+                ].join('\n')
+              : 'سرور فعلی از مسیر چت پشتیبانی نمی‌کند. لطفاً آخرین تغییرات را به گیت‌هاب بفرستید و کلید را در کلودفلر ثبت کنید.';
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === modelMsgId
@@ -1178,7 +1200,9 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
                     <div className="space-y-2.5">
                       <div className="flex items-start gap-2 text-rose-800">
                         <AlertCircle size={16} className="shrink-0 mt-0.5 text-rose-600" />
-                        <p className="text-xs font-bold leading-relaxed">{msg.error}</p>
+                        <div className="text-xs font-bold leading-relaxed whitespace-pre-line">
+                          {renderInlineText(msg.error, `err-${msg.id}`)}
+                        </div>
                       </div>
                       <button
                         type="button"

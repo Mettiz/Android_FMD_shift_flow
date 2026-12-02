@@ -1165,15 +1165,15 @@ async function startServer() {
       }
     };
 
-    // In 'auto' mode, if gemini-4-hydrogen is transiently overloaded (503), fail over to real gemini-3.1-flash-lite
+    // If gemini-4-hydrogen is transiently overloaded (503) or returns empty text, fail over to real gemini-3.1-flash-lite
     const executionCandidates = [primaryResolved];
-    if (
-      (!modelMode || modelMode === 'auto') &&
-      primaryResolved.model === 'gemini-4-hydrogen'
-    ) {
+    if (primaryResolved.model === 'gemini-4-hydrogen') {
       executionCandidates.push({
         model: 'gemini-3.1-flash-lite',
-        tierLabel: 'خودکار ← Flash-Lite (پشتیبان سریع)',
+        tierLabel:
+          !modelMode || modelMode === 'auto'
+            ? 'خودکار ← Flash-Lite (پشتیبان سریع)'
+            : 'Gemini 3.1 Flash-Lite (پشتیبان خودکار)',
       });
     }
 
@@ -1219,18 +1219,18 @@ async function startServer() {
 
           if (!clientDisconnected) {
             if (!streamedAnyChunk) {
-              writeEvent('error', {
+              lastError = {
                 status: 502,
                 code: 'EMPTY_RESPONSE',
                 message: 'مدل Gemini پاسخ متنی برنگرداند. لطفاً دوباره تلاش کنید.',
-              });
-            } else {
-              writeEvent('done', {
-                model: candidate.model,
-                tierLabel: candidate.tierLabel,
-                timestamp: new Date().toISOString(),
-              });
+              };
+              break;
             }
+            writeEvent('done', {
+              model: candidate.model,
+              tierLabel: candidate.tierLabel,
+              timestamp: new Date().toISOString(),
+            });
           }
           cleanup();
           return;
@@ -1255,14 +1255,14 @@ async function startServer() {
             cleanup();
             return;
           }
-          // Break inner retry loop to try next real Gemini candidate (in auto mode)
+          // Break inner retry loop to try next real Gemini candidate
           break;
         }
       }
     }
 
     if (!clientDisconnected && lastError) {
-      const formatted = formatGeminiError(lastError);
+      const formatted = lastError?.code === 'EMPTY_RESPONSE' ? lastError : formatGeminiError(lastError);
       writeEvent('error', {
         status: formatted.status,
         code: formatted.code,
@@ -1296,13 +1296,13 @@ async function startServer() {
       const systemInstruction = buildShiftFlowSystemInstruction(roleId, liveContext);
 
       const candidates = [primaryResolved];
-      if (
-        (!modelMode || modelMode === 'auto') &&
-        primaryResolved.model === 'gemini-4-hydrogen'
-      ) {
+      if (primaryResolved.model === 'gemini-4-hydrogen') {
         candidates.push({
           model: 'gemini-3.1-flash-lite',
-          tierLabel: 'خودکار ← Flash-Lite (پشتیبان سریع)',
+          tierLabel:
+            !modelMode || modelMode === 'auto'
+              ? 'خودکار ← Flash-Lite (پشتیبان سریع)'
+              : 'Gemini 3.1 Flash-Lite (پشتیبان خودکار)',
         });
       }
 
