@@ -18,8 +18,59 @@ import {
   X,
 } from 'lucide-react';
 import { DailyProcessMap, Personnel, ShiftEntry, ShiftSwapRequest } from '../types';
+import {
+  DEFAULT_VERCEL_SYNC_URL,
+  getCustomServerUrl,
+  isStandaloneAndroidRuntime,
+} from '../utils/firebase';
 import { buildLiveScheduleContext } from '../utils/geminiLiveContext';
 import { toPersianDigits } from '../utils/persianDate';
+
+function isStaticOnlyChatOrigin(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isStandaloneAndroidRuntime()) return true;
+  const host = (window.location.hostname || '').toLowerCase();
+  const proto = (window.location.protocol || '').toLowerCase();
+  return (
+    proto === 'file:' ||
+    proto === 'capacitor:' ||
+    host.endsWith('.github.io') ||
+    host === 'github.io'
+  );
+}
+
+function getRemoteChatBases(): string[] {
+  const list: string[] = [];
+  const custom = getCustomServerUrl();
+  if (custom) list.push(custom.replace(/\/+$/, ''));
+  const def = DEFAULT_VERCEL_SYNC_URL.replace(/\/+$/, '');
+  if (def && !list.includes(def)) list.push(def);
+  return list;
+}
+
+async function probeRemoteChatBase(
+  base: string,
+  signal: AbortSignal
+): Promise<{ supported: boolean; hasApiKey: boolean }> {
+  try {
+    const res = await fetch(`${base}/api/chat/health?_t=${Date.now()}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+      signal,
+    });
+    if (!res.ok) return { supported: false, hasApiKey: false };
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) return { supported: false, hasApiKey: false };
+    const json = await res.json();
+    return {
+      supported: json?.chatEnabled === true,
+      hasApiKey: json?.hasApiKey === true,
+    };
+  } catch {
+    return { supported: false, hasApiKey: false };
+  }
+}
 
 export type GeminiModelMode =
   | 'auto'
@@ -584,23 +635,121 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
           }
         : null;
 
-      try {
-        const response = await fetch('/api/chat/stream', {
+      const requestPayload = JSON.stringify({
+        messages: cleanHistoryForApi,
+        modelMode,
+        roleId,
+        liveContext: payloadContext,
+      });
+
+      const postChat = async (base: string, stream: boolean) =>
+        fetch(`${base}${stream ? '/api/chat/stream' : '/api/chat'}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            messages: cleanHistoryForApi,
-            modelMode,
-            roleId,
-            liveContext: payloadContext,
-          }),
+          body: requestPayload,
           signal: controller.signal,
         });
 
+      try {
+        let response: Response | null = null;
+        let usedJsonFallback = false;
+
+        // 1. Try same-origin API first when running on a server-capable host (AI Studio, Cloudflare Pages, Vercel, localhost)
+        if (!isStaticOnlyChatOrigin()) {
+          const sameOriginRes = await postChat('', true);
+          if (sameOriginRes.status === 405 || sameOriginRes.status === 404) {
+            // Try non-streaming JSON endpoint on same-origin before switching to remote Worker relay
+            const jsonRes = await postChat('', false);
+            if (jsonRes.status !== 405 && jsonRes.status !== 404) {
+              response = jsonRes;
+              usedJsonFallback = true;
+            }
+          } else {
+            response = sameOriginRes;
+          }
+        }
+
+        // 2. Fallback for GitHub Pages, Android APK, or static hosts where same-origin returned 405/404:
+        //    Safely probe remote Cloudflare Worker via GET /api/chat/health first so we never POST to an older Worker.
+        if (!response) {
+          let probedSupportedWithoutKey = false;
+          for (const remoteBase of getRemoteChatBases()) {
+            const probe = await probeRemoteChatBase(remoteBase, controller.signal);
+            if (probe.supported) {
+              if (!probe.hasApiKey) {
+                probedSupportedWithoutKey = true;
+              }
+              const remoteRes = await postChat(remoteBase, true);
+              if (remoteRes.status === 405 || remoteRes.status === 404) {
+                const remoteJson = await postChat(remoteBase, false);
+                if (remoteJson.status !== 405 && remoteJson.status !== 404) {
+                  response = remoteJson;
+                  usedJsonFallback = true;
+                  break;
+                }
+              } else {
+                response = remoteRes;
+                break;
+              }
+            }
+          }
+
+          if (!response) {
+            const guidanceMsg = probedSupportedWithoutKey
+              ? 'سرور واسط کلودفلر آماده است اما متغیر GEMINI_API_KEY در تنظیمات آن (Settings → Variables and Secrets) ثبت نشده است.'
+              : 'این نسخه روی میزبانی استاتیک (مانند GitHub Pages یا اپلیکیشن اندروید) اجرا شده و درخواست به مسیر /api/chat روی سرور فعلی پشتیبانی نمی‌شود. برای فعال‌سازی چت‌بات Gemini، فایل به‌روزشده cloudflare-worker/worker.js یا Cloudflare Pages را دیپلوی کرده و کلید GEMINI_API_KEY را در تنظیمات کلودفلر (Variables and Secrets) ثبت کنید.';
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === modelMsgId
+                  ? { ...m, isStreaming: false, error: guidanceMsg }
+                  : m
+              )
+            );
+            return;
+          }
+        }
+
         const contentType = response.headers.get('content-type') || '';
 
+        // Handle non-streaming JSON success response cleanly
+        if (usedJsonFallback || (response.ok && contentType.includes('application/json'))) {
+          let jsonBody: any = null;
+          try {
+            jsonBody = await response.json();
+          } catch {}
+          if (response.ok && typeof jsonBody?.reply === 'string' && jsonBody.reply.trim()) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === modelMsgId
+                  ? {
+                      ...m,
+                      content: jsonBody.reply,
+                      modelUsed: jsonBody.modelUsed,
+                      tierLabel: jsonBody.tierLabel,
+                      timestamp: jsonBody.timestamp || m.timestamp,
+                      isStreaming: false,
+                    }
+                  : m
+              )
+            );
+            return;
+          }
+          const errMsg =
+            jsonBody?.message ||
+            `خطای سرور (کد ${toPersianDigits(String(response.status))})`;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === modelMsgId ? { ...m, isStreaming: false, error: errMsg } : m
+            )
+          );
+          return;
+        }
+
         if (!response.ok || !contentType.includes('text/event-stream')) {
-          let errMsg = `خطای سرور (کد ${toPersianDigits(String(response.status))})`;
+          let errMsg =
+            response.status === 405
+              ? 'سرور میزبان فعلی از درخواست چت Gemini پشتیبانی نمی‌کند (کد ۴۰۵). لطفاً نسخه جدید پروژه را روی Cloudflare Pages یا Worker دیپلوی کرده و GEMINI_API_KEY را تنظیم کنید.'
+              : `خطای سرور (کد ${toPersianDigits(String(response.status))})`;
           try {
             const errJson = await response.json();
             if (errJson?.message) errMsg = errJson.message;

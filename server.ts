@@ -1087,6 +1087,17 @@ async function startServer() {
     }
   });
 
+  // GET /api/chat/health - Readiness check for Gemini chatbot endpoint
+  app.get('/api/chat/health', (_req, res) => {
+    return res.status(200).json({
+      status: 'ok',
+      chatEnabled: true,
+      hasApiKey: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      platform: 'express',
+      serverTime: new Date().toISOString(),
+    });
+  });
+
   // POST /api/chat/stream - Multi-turn SSE streaming chatbot powered by Gemini
   app.post('/api/chat/stream', async (req, res) => {
     const { messages, modelMode, roleId, liveContext } = req.body || {};

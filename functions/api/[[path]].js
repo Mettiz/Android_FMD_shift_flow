@@ -4,6 +4,8 @@
  * and mirrors seamlessly with Firestore REST and the ShiftFlow Worker relay.
  */
 
+import { handleEdgeGeminiChat } from '../_geminiEdge.js';
+
 const FIRESTORE_DOC_URL =
   'https://firestore.googleapis.com/v1/projects/beaming-source-hcbh2/databases/ai-studio-fmdproductionshi-3f0608ec-b995-44d1-a9c8-f98c589f0e16/documents/roster_state/current';
 const WORKER_RELAY_BASE = 'https://fmd-shift-flow.mehdi8705-68c.workers.dev';
@@ -694,6 +696,11 @@ async function writeToWorkerRelay(data, requestUrl, isReset = false, clientId = 
 export async function onRequest(context) {
   const { request, env } = context;
   const url = new URL(request.url);
+
+  if (url.pathname.startsWith('/api/chat')) {
+    return handleEdgeGeminiChat(request, env, url.pathname.endsWith('/stream'));
+  }
+
   const db = resolveD1Binding(env);
 
   if (request.method === 'OPTIONS') {

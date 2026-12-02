@@ -27,6 +27,7 @@ crons = ["30 20 * * *", "30 3 * * *"]
 # new_sqlite_classes = ["ShiftFlowRoom"]
 
 # --- OPTIONAL Secrets (set via Cloudflare Dashboard -> Settings -> Variables and Secrets, or `npx wrangler secret put`) ---
+# - GEMINI_API_KEY      : Google Gemini API key for /api/chat and /api/chat/stream endpoints
 # - SYNC_WRITE_SECRET   : Shared secret required in `X-ShiftFlow-Secret` header for POST /sync, /reset, /restore
 # - TELEGRAM_BOT_TOKEN  : Bot token for daily 07:00 IRST shift summary via Cron
 # - TELEGRAM_CHAT_ID    : Target Telegram group/channel/user chat ID
