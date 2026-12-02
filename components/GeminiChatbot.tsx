@@ -39,10 +39,15 @@ function isStaticOnlyChatOrigin(): boolean {
   );
 }
 
+const CLOUDFLARE_PAGES_CHAT_BASE = 'https://android-fmd-shift-flow.pages.dev';
+
 function getRemoteChatBases(): string[] {
-  const list: string[] = [];
+  const list: string[] = [CLOUDFLARE_PAGES_CHAT_BASE];
   const custom = getCustomServerUrl();
-  if (custom) list.push(custom.replace(/\/+$/, ''));
+  if (custom) {
+    const cleanCustom = custom.replace(/\/+$/, '');
+    if (cleanCustom && !list.includes(cleanCustom)) list.push(cleanCustom);
+  }
   const def = DEFAULT_VERCEL_SYNC_URL.replace(/\/+$/, '');
   if (def && !list.includes(def)) list.push(def);
   return list;
@@ -670,34 +675,40 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
         }
 
         // 2. Fallback for GitHub Pages, Android APK, or static hosts where same-origin returned 405/404:
-        //    Safely probe remote Cloudflare Worker via GET /api/chat/health first so we never POST to an older Worker.
+        //    Probe remote Cloudflare Pages & Worker endpoints via GET /api/chat/health.
         if (!response) {
-          let probedSupportedWithoutKey = false;
-          for (const remoteBase of getRemoteChatBases()) {
-            const probe = await probeRemoteChatBase(remoteBase, controller.signal);
-            if (probe.supported) {
-              if (!probe.hasApiKey) {
-                probedSupportedWithoutKey = true;
+          const remoteBases = getRemoteChatBases();
+          const probeResults = await Promise.all(
+            remoteBases.map(async (base) => ({
+              base,
+              ...(await probeRemoteChatBase(base, controller.signal)),
+            }))
+          );
+
+          const keyConfiguredBase = probeResults.find(
+            (r) => r.supported && r.hasApiKey
+          )?.base;
+          const anySupportedWithoutKey = probeResults.some(
+            (r) => r.supported && !r.hasApiKey
+          );
+
+          if (keyConfiguredBase) {
+            const remoteRes = await postChat(keyConfiguredBase, true);
+            if (remoteRes.status === 405 || remoteRes.status === 404) {
+              const remoteJson = await postChat(keyConfiguredBase, false);
+              if (remoteJson.status !== 405 && remoteJson.status !== 404) {
+                response = remoteJson;
+                usedJsonFallback = true;
               }
-              const remoteRes = await postChat(remoteBase, true);
-              if (remoteRes.status === 405 || remoteRes.status === 404) {
-                const remoteJson = await postChat(remoteBase, false);
-                if (remoteJson.status !== 405 && remoteJson.status !== 404) {
-                  response = remoteJson;
-                  usedJsonFallback = true;
-                  break;
-                }
-              } else {
-                response = remoteRes;
-                break;
-              }
+            } else {
+              response = remoteRes;
             }
           }
 
           if (!response) {
-            const guidanceMsg = probedSupportedWithoutKey
-              ? 'سرور واسط کلودفلر آماده است اما متغیر GEMINI_API_KEY در تنظیمات آن (Settings → Variables and Secrets) ثبت نشده است.'
-              : 'این نسخه روی میزبانی استاتیک (مانند GitHub Pages یا اپلیکیشن اندروید) اجرا شده و درخواست به مسیر /api/chat روی سرور فعلی پشتیبانی نمی‌شود. برای فعال‌سازی چت‌بات Gemini، فایل به‌روزشده cloudflare-worker/worker.js یا Cloudflare Pages را دیپلوی کرده و کلید GEMINI_API_KEY را در تنظیمات کلودفلر (Variables and Secrets) ثبت کنید.';
+            const guidanceMsg = anySupportedWithoutKey
+              ? 'سرور ابری Cloudflare Pages شما متصل و آماده است، اما متغیر GEMINI_API_KEY هنوز در کلودفلر ثبت نشده است (در محیط پیش‌نمایش AI Studio این کلید خودکار است، اما برای لینک گیت‌هاب، کلودفلر و اندروید باید در پنل کلودفلر → Workers & Pages → android-fmd-shift-flow → Settings → Variables and Secrets متغیر GEMINI_API_KEY را اضافه و یک بار Redeploy کنید).'
+              : 'سرور فعلی از مسیر /api/chat پشتیبانی نمی‌کند. لطفاً آخرین تغییرات را به گیت‌هاب Push کنید تا Cloudflare Pages به‌روز شود و متغیر GEMINI_API_KEY را در تنظیمات کلودفلر ثبت نمایید.';
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === modelMsgId
