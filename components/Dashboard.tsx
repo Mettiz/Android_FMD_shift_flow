@@ -123,6 +123,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   supervisors,
   personnelList,
   monthName, 
+  monthCode,
   year,
   onPrevMonth, 
   onNextMonth,
@@ -145,6 +146,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
   onSaveDailyProcesses,
   processDefinitions = DEFAULT_PROCESS_DEFINITIONS,
   showProcessSchedule = true,
+  onApplyFairnessBalancing,
+  onAnalyzeFairnessWithAI,
 }) => {
   const todayPersianDate = useMemo(() => getTodayPersianDateStr(), []);
   const [filterPerson, setFilterPerson] = useState<string | 'All'>('All');
@@ -2997,8 +3000,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <div id="fairness-analysis-section">
           <FairnessAnalysisCard 
             scheduleData={baseScheduleForView}
+            fullSchedule={fullSchedule}
             shiftWorkers={shiftWorkers}
             personnelList={personnelList}
+            activeYear={year}
+            activeMonthCode={monthCode}
+            onApplyBalancingAction={onApplyFairnessBalancing}
+            onAnalyzeWithAI={onAnalyzeFairnessWithAI}
           />
         </div>
       )}

@@ -138,6 +138,25 @@ export interface DailyProcessItem {
 
 export type DailyScheduleProcesses = Record<string, DailyProcessItem[]>;
 
+export interface FairnessBalancingAction {
+  id: string;
+  kind: 'transfer' | 'mutual_swap';
+  fromPerson: string;
+  toPerson: string;
+  sourceEntryId: number;
+  sourceDate: string;
+  sourceDayName: string;
+  sourceShiftType: 'Day' | 'Night';
+  targetEntryId?: number;
+  targetDate?: string;
+  targetDayName?: string;
+  targetShiftType?: 'Day' | 'Night';
+  impactWeightedHours: number;
+  gapBefore: number;
+  gapAfter: number;
+  summary: string;
+}
+
 export interface DashboardProps {
   scheduleData: ShiftEntry[];
   fullSchedule: ShiftEntry[]; // Added for Live Status
@@ -145,6 +164,7 @@ export interface DashboardProps {
   supervisors: string[];
   personnelList?: Personnel[]; // List of personnel with configured colors
   monthName: string;
+  monthCode?: string;
   year: number;
   onPrevMonth: () => void;
   onNextMonth: () => void;
@@ -172,6 +192,9 @@ export interface DashboardProps {
   onSaveDailyProcesses?: (updated: DailyProcessMap) => void;
   processDefinitions?: ProcessDefinition[];
   showProcessSchedule?: boolean;
+  // Fairness Analytics & AI Assistant Integration
+  onApplyFairnessBalancing?: (action: FairnessBalancingAction) => void;
+  onAnalyzeFairnessWithAI?: (promptText: string) => void;
 }
 
 export type SwapRequestType = 'mutual_swap' | 'handover';

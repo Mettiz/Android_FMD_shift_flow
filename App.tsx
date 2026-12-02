@@ -6,7 +6,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Dashboard } from './components/Dashboard';
-import { GeminiChatbot } from './components/GeminiChatbot';
+import { GeminiChatbot, ExternalChatPromptRequest } from './components/GeminiChatbot';
 import { PersonalReportModal } from './components/PersonalReportModal';
 import { DataManagement } from './components/DataManagement';
 import { ProcessSettings } from './components/ProcessSettings';
@@ -14,7 +14,7 @@ import { PWAInstallButton, UserSettingsButton, OfflineIndicator } from './compon
 import { ShiftSwapButton, SwapActionResult } from './components/ShiftSwapModal';
 import { SCHEDULE_DATA, INITIAL_PERSONNEL } from './constants';
 import { INITIAL_STAFF, generateNextMonth, getDaysInPersianMonth, validateSwap } from './utils/scheduler';
-import { ShiftEntry, Personnel, AppData, PublishedRange, DailyProcessMap, ProcessDefinition, ShiftSwapRequest } from './types';
+import { ShiftEntry, Personnel, AppData, PublishedRange, DailyProcessMap, ProcessDefinition, ShiftSwapRequest, FairnessBalancingAction } from './types';
 import { Settings, Plus, Trash2, Save, ArrowUp, ArrowDown, UserCog, Users, ArrowRightLeft, AlertCircle, AlertTriangle, CheckCircle2, Edit, Calendar as CalendarIcon, List, Table as TableIcon, Check, Lock, X, KeyRound, CalendarPlus, Crown, LogOut, ShieldCheck, Palette, Cloud, CloudUpload, Wifi, RefreshCw, UserPlus, Sun, Moon, Sparkles, FlaskConical, Server, SlidersHorizontal } from 'lucide-react';
 import { getTodayPersianParts, getDayNameForJalali, toPersianDigits, getNextJalaliDate } from './utils/persianDate';
 import { getNextPersonnelColor, getPersonColor, ensureUniquePersonnelColors, upgradeToVibrantPersonnel } from './utils/personnelColors';
@@ -1116,6 +1116,7 @@ const App: React.FC = () => {
   }, [schedule]);
 
   const [openChatSignal, setOpenChatSignal] = useState(0);
+  const [externalChatPrompt, setExternalChatPrompt] = useState<ExternalChatPromptRequest | null>(null);
   const [stagingMeta, setStagingMeta] = useState<{ source: string; rangeText?: string } | null>(null);
   const [backupBeforeStaging, setBackupBeforeStaging] = useState<{
     schedule: ShiftEntry[];
@@ -1694,6 +1695,60 @@ const App: React.FC = () => {
     });
     syncUpdatedSchedule(newSched);
     setSchedule(newSched);
+  };
+
+  const handleAnalyzeFairnessWithAI = (promptText: string) => {
+    setShowAiAssistant(true);
+    try {
+      localStorage.setItem('shiftflow_show_ai_assistant', 'true');
+    } catch {}
+    setOpenChatSignal((s) => s + 1);
+    setExternalChatPrompt({
+      id: Date.now(),
+      prompt: promptText,
+      roleId: 'shift_analyst',
+      modelMode: 'auto',
+    });
+  };
+
+  const handleApplyFairnessBalancing = (action: FairnessBalancingAction) => {
+    const executeApply = () => {
+      hasUserEditedRef.current = true;
+      hasUserEditedScheduleRef.current = true;
+      const prev = scheduleRef.current;
+      const nextSched = prev.map((entry) => {
+        if (entry.id === action.sourceEntryId) {
+          return action.sourceShiftType === 'Day'
+            ? { ...entry, dayShiftPerson: action.toPerson }
+            : { ...entry, nightShiftPerson: action.toPerson };
+        }
+        if (action.kind === 'mutual_swap' && action.targetEntryId && entry.id === action.targetEntryId) {
+          return action.targetShiftType === 'Day'
+            ? { ...entry, dayShiftPerson: action.fromPerson }
+            : { ...entry, nightShiftPerson: action.fromPerson };
+        }
+        return entry;
+      });
+      dispatchScheduleChangeNotifications(prev, nextSched, {
+        personnelList: personnelListRef.current,
+        isOwner: isOwnerRef.current,
+      });
+      syncUpdatedSchedule(nextSched);
+      setSchedule(nextSched);
+      setSaveNotice({
+        type: 'success',
+        message: `${action.summary} با موفقیت در جدول اعمال و همگام‌سازی شد.`,
+      });
+      setTimeout(() => setSaveNotice(null), 5000);
+    };
+
+    setConfirmDialog({
+      title: 'تأیید جابه‌جایی عادلانه شیفت',
+      message: `${action.summary}. این تغییر بدون تداخل بررسی شده و شکاف تیم را از ${toPersianDigits(action.gapBefore)} به ${toPersianDigits(action.gapAfter)} ساعت وزنی کاهش می‌دهد. آیا اعمال شود؟`,
+      confirmLabel: 'تایید و اعمال در جدول',
+      tone: 'warning',
+      onConfirm: executeApply,
+    });
   };
 
   // --- SHIFT SWAP REQUEST HANDLERS (Staff Submit -> Strictly Manager 1-Click Approval) ---
@@ -2807,6 +2862,7 @@ const App: React.FC = () => {
             supervisors={supervisors}
             personnelList={personnelList}
             monthName={currentMonth.name}
+            monthCode={currentMonth.code}
             year={currentYear}
             onPrevMonth={handlePrevMonth}
             onNextMonth={handleNextMonth}
@@ -2829,6 +2885,8 @@ const App: React.FC = () => {
             onSaveDailyProcesses={handleSaveDailyProcesses}
             processDefinitions={processDefinitions}
             showProcessSchedule={showProcessSchedule}
+            onApplyFairnessBalancing={handleApplyFairnessBalancing}
+            onAnalyzeFairnessWithAI={handleAnalyzeFairnessWithAI}
           />
         ) : (
           <div className="relative min-h-[80vh]">
@@ -4208,6 +4266,7 @@ const App: React.FC = () => {
           dailyProcesses={dailyProcesses}
           swapRequests={swapRequests}
           openChatSignal={openChatSignal}
+          externalPromptRequest={externalChatPrompt}
           onClose={() => {
             setShowAiAssistant(false);
             try { localStorage.setItem('shiftflow_show_ai_assistant', 'false'); } catch {}

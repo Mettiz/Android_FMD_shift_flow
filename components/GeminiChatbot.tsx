@@ -99,6 +99,13 @@ interface ChatMessage {
   error?: string;
 }
 
+export interface ExternalChatPromptRequest {
+  id: number;
+  prompt: string;
+  roleId?: GeminiPersonaRoleId;
+  modelMode?: GeminiModelMode;
+}
+
 export interface GeminiChatbotProps {
   schedule: ShiftEntry[];
   personnelList: Personnel[];
@@ -108,6 +115,7 @@ export interface GeminiChatbotProps {
   dailyProcesses?: DailyProcessMap;
   swapRequests?: ShiftSwapRequest[];
   openChatSignal?: number;
+  externalPromptRequest?: ExternalChatPromptRequest | null;
   onClose?: () => void;
 }
 
@@ -427,6 +435,7 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
   dailyProcesses,
   swapRequests,
   openChatSignal,
+  externalPromptRequest,
   onClose,
 }) => {
   // Restore persisted settings & conversation
@@ -470,6 +479,7 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
   const abortControllerRef = useRef<AbortController | null>(null);
   const shouldAutoScrollRef = useRef<boolean>(true);
   const lastSignalRef = useRef<number | undefined>(openChatSignal);
+  const lastExternalPromptIdRef = useRef<number | undefined>(undefined);
 
   // Open window when external openChatSignal increments
   useEffect(() => {
@@ -601,11 +611,17 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
   };
 
   const sendMessage = useCallback(
-    async (rawText: string, overrideBaseMessages?: ChatMessage[]) => {
+    async (
+      rawText: string,
+      overrideBaseMessages?: ChatMessage[],
+      overrides?: { roleIdOverride?: GeminiPersonaRoleId; modelModeOverride?: GeminiModelMode }
+    ) => {
       const trimmed = rawText.trim();
       if (!trimmed || isStreaming) return;
 
       const baseMessages = overrideBaseMessages ?? messages;
+      const effectiveRoleId = overrides?.roleIdOverride ?? roleId;
+      const effectiveModelMode = overrides?.modelModeOverride ?? modelMode;
       const nowIso = new Date().toISOString();
       const userMsgId = `u-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const modelMsgId = `m-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -656,8 +672,8 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
 
       const requestPayload = JSON.stringify({
         messages: cleanHistoryForApi,
-        modelMode,
-        roleId,
+        modelMode: effectiveModelMode,
+        roleId: effectiveRoleId,
         liveContext: payloadContext,
       });
 
@@ -944,6 +960,22 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
     },
     [isStreaming, messages, useLiveContext, liveSnapshot, modelMode, roleId]
   );
+
+  // Auto-open and send prompt when triggered externally (e.g., from Fairness Dashboard)
+  useEffect(() => {
+    if (!externalPromptRequest) return;
+    if (externalPromptRequest.id === lastExternalPromptIdRef.current) return;
+    lastExternalPromptIdRef.current = externalPromptRequest.id;
+    setIsOpen(true);
+    if (externalPromptRequest.roleId) setRoleId(externalPromptRequest.roleId);
+    if (externalPromptRequest.modelMode) setModelMode(externalPromptRequest.modelMode);
+    if (!isStreaming && externalPromptRequest.prompt.trim()) {
+      sendMessage(externalPromptRequest.prompt, undefined, {
+        roleIdOverride: externalPromptRequest.roleId,
+        modelModeOverride: externalPromptRequest.modelMode,
+      });
+    }
+  }, [externalPromptRequest, isStreaming, sendMessage]);
 
   const handleRetryLast = (failedModelMessageId: string) => {
     const idx = messages.findIndex((m) => m.id === failedModelMessageId);
