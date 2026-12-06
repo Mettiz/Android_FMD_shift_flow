@@ -1,3 +1,4 @@
+import { OFFICIAL_HOLIDAYS } from '../constants';
 import {
   DailyProcessMap,
   Personnel,
@@ -5,7 +6,15 @@ import {
   ShiftEntry,
   ShiftSwapRequest,
 } from '../types';
-import { getTodayPersianDateStr, toEnglishDigits, toPersianDigits } from './persianDate';
+import { computeFairnessReport, formatDecimalPersian } from './fairnessAnalytics';
+import {
+  getDayNameForJalali,
+  getNextJalaliDate,
+  getTodayPersianDateStr,
+  toEnglishDigits,
+  toPersianDigits,
+} from './persianDate';
+import { getDaysInPersianMonth, PERSIAN_MONTH_MAP } from './scheduler';
 import { detectShiftConflictsAroundDates } from './shiftConflictGuard';
 
 export interface LiveContextStats {
@@ -14,6 +23,15 @@ export interface LiveContextStats {
   criticalConflictsCount: number;
   processesCount: number;
   pendingSwapsCount: number;
+}
+
+export interface NextMonthSuggestionContext {
+  year: number;
+  monthCode: string;
+  monthName: string;
+  daysInMonth: number;
+  firstDayWeekday: string;
+  officialHolidays: string[];
 }
 
 export interface LiveScheduleContextSnapshot {
@@ -28,6 +46,10 @@ export interface LiveScheduleContextSnapshot {
   scheduleSummary: string;
   processesSummary: string;
   swapRequestsSummary: string;
+  existingMonthsSummary: string;
+  fairnessOverview: string;
+  recommendedNextMonth: NextMonthSuggestionContext;
+  tailBoundarySummary: string;
   stats: LiveContextStats;
 }
 
@@ -74,14 +96,17 @@ export function buildLiveScheduleContext(params: {
   swapRequests?: ShiftSwapRequest[];
 }): LiveScheduleContextSnapshot {
   const {
-    schedule,
-    personnelList,
+    schedule: rawSchedule,
+    personnelList: rawPersonnelList,
     currentYear,
     currentMonthCode,
     currentMonthName,
     dailyProcesses,
     swapRequests,
   } = params;
+
+  const schedule = Array.isArray(rawSchedule) ? rawSchedule : [];
+  const personnelList = Array.isArray(rawPersonnelList) ? rawPersonnelList : [];
 
   const yearStr = String(currentYear);
   const monthPadded = currentMonthCode.padStart(2, '0');
@@ -255,6 +280,89 @@ export function buildLiveScheduleContext(params: {
 
   const todayJalali = toPersianDigits(getTodayPersianDateStr());
 
+  // 6. Existing scheduled months, recommended next month & boundary continuity
+  const monthCountsMap = new Map<string, number>();
+  const allSortedSchedule = [...schedule].sort((a, b) =>
+    normalizeDateKey(a.date).localeCompare(normalizeDateKey(b.date))
+  );
+  for (const entry of allSortedSchedule) {
+    const norm = normalizeDateKey(entry.date);
+    const parts = norm.split('/');
+    if (parts.length === 3) {
+      const ym = `${parts[0]}/${parts[1]}`;
+      monthCountsMap.set(ym, (monthCountsMap.get(ym) || 0) + 1);
+    }
+  }
+
+  const sortedMonthKeys = Array.from(monthCountsMap.keys()).sort();
+  const existingMonthsSummary =
+    sortedMonthKeys.length > 0
+      ? sortedMonthKeys
+          .map((ym) => {
+            const [y, m] = ym.split('/');
+            const mName = PERSIAN_MONTH_MAP.find((item) => item.code === m)?.name || m;
+            return `${mName} ${y} (${ym} · ${monthCountsMap.get(ym)} روز)`;
+          })
+          .join('، ')
+      : 'هنوز ماهی در جدول ثبت نشده است.';
+
+  const latestYm =
+    sortedMonthKeys.length > 0
+      ? sortedMonthKeys[sortedMonthKeys.length - 1]
+      : `${yearStr}/${monthPadded}`;
+  const [latestYStr, latestMStr] = latestYm.split('/');
+  let nextYear = parseInt(latestYStr, 10) || currentYear;
+  let nextMonthNum = (parseInt(latestMStr, 10) || parseInt(monthPadded, 10)) + 1;
+  if (nextMonthNum > 12) {
+    nextMonthNum = 1;
+    nextYear += 1;
+  }
+  const nextMonthCode = String(nextMonthNum).padStart(2, '0');
+  const nextMonthName =
+    PERSIAN_MONTH_MAP.find((item) => item.code === nextMonthCode)?.name || nextMonthCode;
+  const isNextLeap =
+    nextMonthCode === '12' &&
+    getNextJalaliDate(`${nextYear}/12/29`, 1) === `${nextYear}/12/30`;
+  const nextDaysInMonth = getDaysInPersianMonth(nextMonthCode, isNextLeap);
+  const nextFirstDayWeekday = getDayNameForJalali(nextYear, nextMonthNum, 1);
+  const nextOfficialHolidays = OFFICIAL_HOLIDAYS.filter((d) =>
+    normalizeDateKey(d).startsWith(`${nextYear}/${nextMonthCode}/`)
+  );
+
+  const tailEntries = allSortedSchedule
+    .filter((e) => normalizeDateKey(e.date) < `${nextYear}/${nextMonthCode}/01`)
+    .slice(-2);
+  const tailBoundarySummary =
+    tailEntries.length > 0
+      ? tailEntries
+          .map(
+            (e) =>
+              `${e.date} (${e.dayName}) | روز: ${e.dayShiftPerson} | شب: ${e.nightShiftPerson} | آنکال: ${e.onCallPerson}`
+          )
+          .join('\n')
+      : 'داده مرزی از ماه قبل ثبت نشده است.';
+
+  // 7. Fairness overview for the active viewed month
+  const fairnessReport =
+    monthEntries.length > 0
+      ? computeFairnessReport({
+          entries: monthEntries,
+          shiftWorkers: activeShiftWorkers,
+          personnelList,
+          metricMode: 'weighted',
+          timeframeLabel: `${currentMonthName} ${toPersianDigits(currentYear)}`,
+        })
+      : null;
+  const fairnessOverview = fairnessReport
+    ? `شاخص عدالت: ${fairnessReport.fairnessScore}٪ | میانگین وزنی: ${formatDecimalPersian(
+        fairnessReport.meanWeightedHours
+      )} ساعت | شکاف بیشترین و کمترین بار: ${formatDecimalPersian(
+        fairnessReport.rangeGap
+      )} ساعت | موارد خستگی: ${fairnessReport.fatigueCount} نفر${
+        fairnessReport.balancingSuggestion ? ` | ${fairnessReport.balancingSuggestion}` : ''
+      }`
+    : 'برنامه‌ای برای محاسبه عدالت ماه جاری ثبت نشده است.';
+
   return {
     currentYear,
     currentMonthCode,
@@ -267,6 +375,17 @@ export function buildLiveScheduleContext(params: {
     scheduleSummary,
     processesSummary,
     swapRequestsSummary,
+    existingMonthsSummary,
+    fairnessOverview,
+    recommendedNextMonth: {
+      year: nextYear,
+      monthCode: nextMonthCode,
+      monthName: nextMonthName,
+      daysInMonth: nextDaysInMonth,
+      firstDayWeekday: nextFirstDayWeekday,
+      officialHolidays: nextOfficialHolidays,
+    },
+    tailBoundarySummary,
     stats: {
       monthDaysCount: monthEntries.length,
       conflictsCount: allMonthConflicts.length,

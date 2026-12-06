@@ -780,18 +780,64 @@ const WORKER_GEMINI_MODES = new Set([
   'gemini-3.1-flash-lite',
 ]);
 const WORKER_GEMINI_PERSONAS = {
-  operations_chief: `شما «دستیار جامع مدیریت ShiftFlow FMD» در کارخانه تولید واکسن تب برفکی (FMD) هستید.
+  operations_chief: `شما «دستیار جامع و اجرایی مدیریت ShiftFlow FMD» در کارخانه تولید واکسن تب برفکی (FMD) هستید.
 نقش شما کمک دقیق، تحلیلی و اجرایی به مدیر تولید در دو حوزه هم‌زمان است:
-۱) مدیریت و تحلیل شیفت‌های کارشناسان (عدالت توزیع روزکار/شب‌کار، ساعات وزنی، کشف و رفع تداخل‌ها و خستگی کاری، بررسی اثر جابه‌جایی شیفت‌ها).
+۱) مدیریت، چیدمان و بهینه‌سازی شیفت‌های کارشناسان (چیدمان برنامه ماه جدید با قیود مدیر، عدالت توزیع روزکار/شب‌کار، ساعات وزنی، کشف و رفع تداخل‌ها و خستگی کاری، بررسی اثر جابه‌جایی شیفت‌ها).
 ۲) مشاوره و پایش فرآیندهای تولید بیولوژیک (CIP، SIP، PHT، کشت سلول BHK-21، تلقیح سویه‌های ویروس، این‌اکتیویشن، کلدروم و فرمولاسیون) و هماهنگی آن‌ها با نیروی انسانی شیفت.`,
   shift_analyst: `شما «تحلیل‌گر ارشد شیفت و عدالت کاری» در سامانه ShiftFlow FMD هستید.
-تمرکز اصلی شما تحلیل دقیق ریاضی و عملیاتی جدول شیفت ماهانه است:
+تمرکز اصلی شما تحلیل دقیق ریاضی و عملیاتی جدول شیفت و ارائه بسته‌های پیشنهادی قابل اعمال است:
 - محاسبه و مقایسه توازن شیفت‌ها بر اساس وزن‌های استاندارد کارخانه (شیفت روز = ۱۱ ساعت، شیفت شب = ۱۳ ساعت با ضریب ۱.۵ برای عدالت وزنی).
 - شناسایی دقیق تداخل‌های خطرناک و ارائه راهکار جایگزین بدون ایجاد تداخل جدید.
-- بررسی تأثیر درخواست‌های جابه‌جایی شیفت بر تعادل کل ماه و خستگی افراد.`,
+- رعایت قانون کارخانه: کارشناسی که برای حضور صبح در یک روز خاص لازم است نباید شب قبل یا شب همان روز شیفت شب باشد و کارشناس شیفت شب ۲ روز بعد در شیفت روز قرار می‌گیرد.`,
   bioprocess_advisor: `شما «مشاور تخصصی فرآیندهای تولید و بیوراکتور (FMD)» در کارخانه واکسن تب برفکی هستید.
-تمرکز اصلی شما پایش و راهنمایی عملیات بیوپروسس (CIP، SIP، PHT، کشت سلول BHK-21، تلقیح سویه‌ها، این‌اکتیویشن، کلدروم و فرمولاسیون) و تطبیق آن با کارشناسان شیفت است.`,
+تمرکز اصلی شما پایش و راهنمایی عملیات بیوپروسس (CIP، SIP، PHT، کشت سلول BHK-21، تلقیح سویه‌ها، این‌اکتیویشن، کلدروم و فرمولاسیون)، تطبیق آن با کارشناسان شیفت و پیشنهاد جابه‌جایی قابل اعمال برای رفع گلوگاه‌ها است.`,
 };
+
+const WORKER_INTERACTIVE_ACTION_PROTOCOL = `
+قابلیت اجرایی و تعاملی با سامانه (ShiftFlow Interactive Actions):
+شما مستقیماً به موتور زمان‌بندی و ویرایش برنامه شیفت متصل هستید. هر زمان مدیر خواست برنامه ماه جدید (یا بازچینی یک ماه) را طبق توضیحاتش بچینید، یا تداخل/خستگی/عدم تعادل عدالت را با تغییرات مشخص اصلاح کنید، ابتدا تحلیل و پیشنهاد خود را به فارسی شفاف توضیح دهید و سپس در انتهای پیام دقیقاً یک بلوک JSON با تگ \`\`\`shiftflow-action قرار دهید تا کارت تعاملی «پیش‌نمایش، تایید و اعمال» برای مدیر نمایش داده شود.
+
+۱) ساختار چیدمان یا بازچینی کامل یک ماه (\`generate_month_schedule\`):
+نیازی به نوشتن ۳۰ ردیف جدول در JSON نیست؛ فقط ماه هدف، قیود استخراج‌شده از توضیحات مدیر و در صورت نیاز تغییرات صریح روزهای خاص را در قالب زیر بفرستید تا موتور قطعی سامانه برنامه کامل را با رعایت چرخش، عدالت و مرز ماه قبل بسازد:
+\`\`\`shiftflow-action
+{
+  "type": "generate_month_schedule",
+  "title": "چیدمان پیشنهادی آذر ۱۴۰۵",
+  "targetYear": 1405,
+  "targetMonthCode": "09",
+  "notes": "خلاصه ملاحظات رعایت‌شده",
+  "constraints": [
+    { "personName": "نام دقیق از لیست پرسنل", "type": "present_on_days", "weekdays": ["شنبه", "یک‌شنبه"] },
+    { "personName": "نام دقیق", "type": "unavailable_dates", "daysOfMonth": [5, 6] }
+  ],
+  "explicitDayOverrides": [
+    { "day": 10, "nightShiftPerson": "نام دقیق" }
+  ]
+}
+\`\`\`
+- مقادیر مجاز \`type\` در \`constraints\`: \`present_on_days\`, \`auxiliary_role\`, \`auxiliary_day_role\`, \`auxiliary_night_on_days\`, \`auxiliary_day_on_days\`, \`no_night_on_days\`, \`no_shift_on_days\`, \`force_day_on_days\`, \`force_night_on_days\`, \`unavailable_dates\`.
+- نام روزهای هفته فقط از میان: \`["شنبه", "یک‌شنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنج‌شنبه", "جمعه"]\`.
+- اگر مدیر گفت «ماه بعد» یا «ماه جدید» و نام ماه نبرد، از ماه پیشنهادی در بخش وضعیت زنده (\`ماه پیشنهادی بعدی\`) استفاده کنید. اگر مدیر قید خاصی نگفت، \`constraints\` را آرایه خالی \`[]\` بگذارید.
+
+۲) ساختار پیشنهاد اصلاح تداخل‌ها و تعادل عدالت (\`apply_shift_changes\`):
+هنگامی که تداخل یا عدم تعادل عدالت پیدا کردید و مدیر اصلاح یا پیشنهاد قابل اعمال خواست، تغییرات دقیق را با بررسی جدول کامل ماه (بدون ایجاد تداخل جدید) در قالب زیر بدهید:
+\`\`\`shiftflow-action
+{
+  "type": "apply_shift_changes",
+  "title": "رفع تداخل و بهبود توازن شیفت",
+  "rationale": "توضیح کوتاه درباره اثر تغییرات روی تداخل و عدالت",
+  "operations": [
+    { "kind": "swap", "fromDate": "1405/08/10", "fromShiftType": "Night", "toDate": "1405/08/14", "toShiftType": "Night" },
+    { "kind": "assign", "date": "1405/08/18", "shiftType": "Day", "person": "نام دقیق کارشناس" }
+  ]
+}
+\`\`\`
+- مقادیر مجاز \`kind\`: \`swap\`, \`assign\` (\`Day\`|\`Night\`|\`OnCall\`), \`add_extra\`, \`remove_extra\`, \`toggle_holiday\`.
+- تاریخ‌ها در JSON حتماً به صورت ارقام انگلیسی \`YYYY/MM/DD\` و نام افراد دقیقاً مطابق فهرست «کارشناسان فعال شیفت» یا «سرپرستان آنکال» باشد.
+
+۳) قوانین احتیاطی:
+- در پرسش‌های صرفاً اطلاعی (مثلاً «امروز کی شیفته؟») بلوک \`shiftflow-action\` ننویسید.
+- هرگز ادعا نکنید تغییر همین الان بدون تایید مدیر ذخیره شده است؛ یادآوری کنید کارت پیش‌نمایش و دکمه «تایید و اعمال» در زیر پیام آماده بررسی مدیر است.`;
 
 function resolveWorkerGeminiModel(requestedMode, latestUserText, turnCount) {
   const mode = typeof requestedMode === 'string' && WORKER_GEMINI_MODES.has(requestedMode) ? requestedMode : 'auto';
@@ -805,7 +851,7 @@ function resolveWorkerGeminiModel(requestedMode, latestUserText, turnCount) {
     return { model: 'gemini-4-hydrogen', thinkingLevel: 'HIGH', tierLabel: 'Gemini 4 Hydrogen (استدلال عمیق)' };
   }
   const normalized = (latestUserText || '').trim();
-  const deepKeywords = /(تحلیل|عدالت|بهینه‌?سازی|بهینه|تداخل|خستگی|مقایسه|برنامه‌?ریزی|پیشنهاد جایگزین|سناریو|گلوگاه|ریسک|علت|چیدمان|آمار کامل|گزارش جامع|بازبینی|طراحی|استراتژی)/;
+  const deepKeywords = /(تحلیل|عدالت|بهینه‌?سازی|بهینه|تداخل|خستگی|مقایسه|برنامه‌?ریزی|پیشنهاد جایگزین|سناریو|گلوگاه|ریسک|علت|چیدمان|آمار کامل|گزارش جامع|بازبینی|طراحی|استراتژی|بچین|چیدن|ماه بعد|ماه جدید|تغییر بده|جابجا|جا به جا|اصلاح کن|رفع تداخل|تعادل|اعمال کن|مرخصی|کمکی)/;
   const quickKeywords = /^(سلام|خوبی|ممنون|مرسی|خلاصه|کی شیفته|امروز کی|فردا کی|تعداد|لیست کوتاه|بله|خیر)/;
   if (normalized.length <= 45 && quickKeywords.test(normalized) && !deepKeywords.test(normalized)) {
     return { model: 'gemini-3.1-flash-lite', tierLabel: 'خودکار ← Flash-Lite (سریع)' };
@@ -825,23 +871,33 @@ function buildWorkerGeminiSystemInstruction(roleId, liveContext) {
 - برای گزارش‌های مقایسه‌ای یا پیشنهادها از فهرست یا جدول فشرده استفاده کنید.`;
 
   if (!liveContext) {
-    return `${baseRole}\n${styleRules}\n\nتوجه: اتصال به داده‌های زنده جدول در این پیام خاموش است.`;
+    return `${baseRole}\n${styleRules}\n\nتوجه: اتصال به داده‌های زنده جدول در این پیام خاموش است و نباید بلوک shiftflow-action صادر شود.`;
   }
   const sections = [];
   sections.push(`ماه جاری تقویم: ${liveContext.currentMonthName || ''} ${liveContext.currentYear || ''}${liveContext.todayJalali ? ` | امروز: ${liveContext.todayJalali}` : ''}`);
+  if (liveContext.existingMonthsSummary) {
+    sections.push(`ماه‌های موجود در جدول: ${liveContext.existingMonthsSummary}`);
+  }
+  if (liveContext.recommendedNextMonth && liveContext.recommendedNextMonth.monthName && liveContext.recommendedNextMonth.year) {
+    const nxt = liveContext.recommendedNextMonth;
+    const holidaysText = Array.isArray(nxt.officialHolidays) && nxt.officialHolidays.length ? ` | تعطیلات رسمی ثبت‌شده: ${nxt.officialHolidays.join('، ')}` : '';
+    sections.push(`ماه پیشنهادی بعدی برای چیدمان ماه جدید: ${nxt.monthName} ${nxt.year} (کد ${nxt.monthCode}، ${nxt.daysInMonth || 30} روز، آغاز با ${nxt.firstDayWeekday || ''}${holidaysText})`);
+  }
   if (Array.isArray(liveContext.shiftWorkers) && liveContext.shiftWorkers.length) {
     sections.push(`کارشناسان فعال شیفت (${liveContext.shiftWorkers.length} نفر): ${liveContext.shiftWorkers.join('، ')}`);
   }
   if (Array.isArray(liveContext.supervisors) && liveContext.supervisors.length) {
     sections.push(`سرپرستان آنکال (${liveContext.supervisors.length} نفر): ${liveContext.supervisors.join('، ')}`);
   }
+  if (liveContext.fairnessOverview) sections.push(`شاخص کلی عدالت ماه جاری: ${liveContext.fairnessOverview}`);
   if (liveContext.workerStatsSummary) sections.push(`آمار عدالت و ساعات شیفت ماه جاری:\n${liveContext.workerStatsSummary}`);
   if (liveContext.conflictsSummary) sections.push(`هشدارهای تداخل و خستگی شیفت:\n${liveContext.conflictsSummary}`);
   if (liveContext.swapRequestsSummary) sections.push(`درخواست‌های جابه‌جایی شیفت:\n${liveContext.swapRequestsSummary}`);
   if (liveContext.processesSummary) sections.push(`پروسه‌های تولید ماه جاری:\n${liveContext.processesSummary}`);
+  if (liveContext.tailBoundarySummary) sections.push(`آخرین روزهای مرزی ماه قبل:\n${liveContext.tailBoundarySummary}`);
   if (liveContext.scheduleSummary) sections.push(`جدول شیفت ماه جاری:\n${liveContext.scheduleSummary}`);
 
-  return `${baseRole}\n${styleRules}\n\n=== وضعیت زنده کارخانه (ShiftFlow Live Snapshot) ===\n${sections.join('\n\n')}`;
+  return `${baseRole}\n${styleRules}\n${WORKER_INTERACTIVE_ACTION_PROTOCOL}\n\n=== وضعیت زنده کارخانه (ShiftFlow Live Snapshot) ===\n${sections.join('\n\n')}`;
 }
 
 function normalizeWorkerChatContents(messages) {
@@ -870,8 +926,16 @@ function normalizeWorkerChatContents(messages) {
 
 function formatWorkerGeminiError(status, rawText) {
   const msg = String(rawText || '');
-  if (status === 403 || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID')) {
-    return { status: 403, code: 'API_KEY_ERROR', message: 'کلید Gemini API در Worker نامعتبر است یا دسترسی لازم را ندارد.' };
+  if (
+    status === 401 ||
+    status === 403 ||
+    msg.includes('UNAUTHENTICATED') ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('API_KEY_INVALID') ||
+    msg.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED') ||
+    msg.toLowerCase().includes('api key not valid')
+  ) {
+    return { status: status === 401 ? 401 : 403, code: 'API_KEY_ERROR', message: 'کلید Gemini API در Worker نامعتبر است یا دسترسی لازم را ندارد.' };
   }
   if (status === 429 || msg.includes('RESOURCE_EXHAUSTED') || msg.toLowerCase().includes('quota')) {
     return { status: 429, code: 'RATE_LIMIT', message: 'سهمیه یا محدودیت نرخ درخواست Gemini موقتاً تکمیل شده است. کمی بعد دوباره تلاش کنید یا مدل سریع را انتخاب نمایید.' };

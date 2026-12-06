@@ -789,8 +789,16 @@ function normalizePagesChatContents(messages) {
 
 function formatPagesGeminiError(status, rawText) {
   const msg = String(rawText || '');
-  if (status === 403 || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID')) {
-    return { status: 403, code: 'API_KEY_ERROR', message: 'کلید Gemini API نامعتبر است یا دسترسی لازم را ندارد.' };
+  if (
+    status === 401 ||
+    status === 403 ||
+    msg.includes('UNAUTHENTICATED') ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('API_KEY_INVALID') ||
+    msg.includes('ACCESS_TOKEN_TYPE_UNSUPPORTED') ||
+    msg.toLowerCase().includes('api key not valid')
+  ) {
+    return { status: status === 401 ? 401 : 403, code: 'API_KEY_ERROR', message: 'کلید Gemini API نامعتبر است یا دسترسی لازم را ندارد.' };
   }
   if (status === 429 || msg.includes('RESOURCE_EXHAUSTED') || msg.toLowerCase().includes('quota')) {
     return { status: 429, code: 'RATE_LIMIT', message: 'سهمیه یا محدودیت نرخ درخواست Gemini موقتاً تکمیل شده است. کمی بعد دوباره تلاش کنید یا مدل سریع را انتخاب نمایید.' };

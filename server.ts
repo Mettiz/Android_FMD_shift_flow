@@ -8,6 +8,7 @@ import {
   buildShiftFlowSystemInstruction,
   createGeminiClient,
   formatGeminiError,
+  isValidGeminiApiKeyFormat,
   normalizeConversation,
   resolveGeminiModel,
 } from './utils/geminiServer.ts';
@@ -1092,7 +1093,7 @@ async function startServer() {
     return res.status(200).json({
       status: 'ok',
       chatEnabled: true,
-      hasApiKey: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      hasApiKey: isValidGeminiApiKeyFormat(process.env.GEMINI_API_KEY),
       platform: 'express',
       serverTime: new Date().toISOString(),
     });
@@ -1128,39 +1129,45 @@ async function startServer() {
     const primaryResolved = resolveGeminiModel(modelMode, latestMessage, history.length);
     const systemInstruction = buildShiftFlowSystemInstruction(roleId, liveContext);
 
-    // Prepare SSE stream headers
-    res.status(200);
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
-    if (typeof (res as any).flushHeaders === 'function') {
-      (res as any).flushHeaders();
-    }
-
-    // Track actual client disconnect via response stream close (not req close, which fires after body parse)
+    let sseStarted = false;
     let clientDisconnected = false;
-    res.on('close', () => {
-      if (!res.writableEnded) {
-        clientDisconnected = true;
+    let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+
+    const ensureSseStarted = () => {
+      if (sseStarted) return;
+      sseStarted = true;
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      if (typeof (res as any).flushHeaders === 'function') {
+        (res as any).flushHeaders();
       }
-    });
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          clientDisconnected = true;
+        }
+      });
+      keepAliveTimer = setInterval(() => {
+        if (!clientDisconnected && !res.writableEnded) {
+          res.write(': keepalive\n\n');
+        }
+      }, 8000);
+    };
 
     const writeEvent = (event: string, data: Record<string, unknown>) => {
       if (clientDisconnected || res.writableEnded) return;
+      ensureSseStarted();
       res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
 
-    // Keep SSE connection alive across reverse proxies while reasoning models think
-    const keepAliveTimer = setInterval(() => {
-      if (!clientDisconnected && !res.writableEnded) {
-        res.write(': keepalive\n\n');
-      }
-    }, 8000);
-
     const cleanup = () => {
-      clearInterval(keepAliveTimer);
-      if (!res.writableEnded) {
+      if (keepAliveTimer) {
+        clearInterval(keepAliveTimer);
+        keepAliveTimer = null;
+      }
+      if (sseStarted && !res.writableEnded) {
         res.end();
       }
     };
@@ -1183,13 +1190,6 @@ async function startServer() {
     for (const candidate of executionCandidates) {
       if (clientDisconnected) break;
 
-      writeEvent('meta', {
-        model: candidate.model,
-        tierLabel: candidate.tierLabel,
-        roleId: roleId || 'operations_chief',
-        timestamp: new Date().toISOString(),
-      });
-
       const maxAttempts = 2;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
@@ -1206,6 +1206,13 @@ async function startServer() {
 
           const streamResponse = await chat.sendMessageStream({
             message: latestMessage,
+          });
+
+          writeEvent('meta', {
+            model: candidate.model,
+            tierLabel: candidate.tierLabel,
+            roleId: roleId || 'operations_chief',
+            timestamp: new Date().toISOString(),
           });
 
           for await (const chunk of streamResponse) {
@@ -1237,14 +1244,24 @@ async function startServer() {
         } catch (err: any) {
           lastError = err;
           const formatted = formatGeminiError(err);
+          const isAuthIssue =
+            formatted.code === 'API_KEY_ERROR' || formatted.code === 'MISSING_API_KEY';
           const isTransient =
-            formatted.status >= 500 || formatted.code === 'MODEL_OVERLOADED';
+            !isAuthIssue && (formatted.status >= 500 || formatted.code === 'MODEL_OVERLOADED');
           if (!streamedAnyChunk && isTransient && attempt < maxAttempts && !clientDisconnected) {
             await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
             continue;
           }
-          console.error(`[Gemini Stream API] Error (${candidate.model}):`, err?.message || err);
+          if (isAuthIssue) {
+            console.warn(`[Gemini Stream API] Auth unavailable (${candidate.model}): ${formatted.code}`);
+          } else {
+            console.error(`[Gemini Stream API] Error (${candidate.model}):`, err?.message || err);
+          }
           if (streamedAnyChunk || !isTransient) {
+            if (!sseStarted) {
+              cleanup();
+              return res.status(formatted.status).json(formatted);
+            }
             if (!clientDisconnected) {
               writeEvent('error', {
                 status: formatted.status,
@@ -1263,6 +1280,10 @@ async function startServer() {
 
     if (!clientDisconnected && lastError) {
       const formatted = lastError?.code === 'EMPTY_RESPONSE' ? lastError : formatGeminiError(lastError);
+      if (!sseStarted) {
+        cleanup();
+        return res.status(formatted.status).json(formatted);
+      }
       writeEvent('error', {
         status: formatted.status,
         code: formatted.code,
@@ -1350,7 +1371,11 @@ async function startServer() {
       throw lastErr || new Error('Gemini request failed');
     } catch (err: any) {
       const formatted = formatGeminiError(err);
-      console.error('[Gemini Chat API] Error:', err?.message || err);
+      if (formatted.code === 'API_KEY_ERROR' || formatted.code === 'MISSING_API_KEY') {
+        console.warn(`[Gemini Chat API] Auth unavailable: ${formatted.code}`);
+      } else {
+        console.error('[Gemini Chat API] Error:', err?.message || err);
+      }
       return res.status(formatted.status).json(formatted);
     }
   });

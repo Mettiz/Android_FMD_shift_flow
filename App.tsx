@@ -2214,6 +2214,21 @@ const App: React.FC = () => {
       publishedRangeRef.current = nextPreviewRange;
       setPublishedRange(nextPreviewRange);
     } else {
+      const prev = backupBeforeStaging?.schedule ?? scheduleRef.current;
+      if (isStagingPreviewRef.current) {
+        if (backupBeforeStaging) {
+          publishedRangeRef.current = backupBeforeStaging.publishedRange;
+          setPublishedRange(backupBeforeStaging.publishedRange);
+        }
+        setIsStagingPreview(false);
+        isStagingPreviewRef.current = false;
+        setStagingMeta(null);
+        setBackupBeforeStaging(null);
+      }
+      dispatchScheduleChangeNotifications(prev, mergedSchedule, {
+        personnelList: personnelListRef.current,
+        isOwner: isOwnerRef.current,
+      });
       setSchedule(mergedSchedule);
       syncUpdatedSchedule(mergedSchedule);
       if (targetYear) setCurrentYear(targetYear);
@@ -2224,6 +2239,44 @@ const App: React.FC = () => {
       });
       setTimeout(() => setSaveNotice(null), 5000);
     }
+  };
+
+  const handleApplyAiScheduleMutation = (
+    nextSchedule: ShiftEntry[],
+    summaryTitle: string,
+    targetFocus?: { year: number; monthCode: string }
+  ) => {
+    if (!isOwnerRef.current) return;
+    const prev = backupBeforeStaging?.schedule ?? scheduleRef.current;
+    if (isStagingPreviewRef.current) {
+      if (backupBeforeStaging) {
+        publishedRangeRef.current = backupBeforeStaging.publishedRange;
+        setPublishedRange(backupBeforeStaging.publishedRange);
+      }
+      setIsStagingPreview(false);
+      isStagingPreviewRef.current = false;
+      setStagingMeta(null);
+      setBackupBeforeStaging(null);
+    }
+    dispatchScheduleChangeNotifications(prev, nextSchedule, {
+      personnelList: personnelListRef.current,
+      isOwner: isOwnerRef.current,
+    });
+    setSchedule(nextSchedule);
+    syncUpdatedSchedule(nextSchedule);
+
+    if (targetFocus?.year && targetFocus?.monthCode) {
+      const mIdx = MONTHS.findIndex(m => m.code === targetFocus.monthCode);
+      hasUserNavigatedMonthRef.current = true;
+      setCurrentYear(targetFocus.year);
+      if (mIdx !== -1) setMonthIndex(mIdx);
+    }
+
+    setSaveNotice({
+      type: 'success',
+      message: `${summaryTitle} با موفقیت در برنامه اعمال و همگام‌سازی شد.`
+    });
+    setTimeout(() => setSaveNotice(null), 5000);
   };
   
   const handleImport = (data: AppData) => {
@@ -4267,6 +4320,8 @@ const App: React.FC = () => {
           swapRequests={swapRequests}
           openChatSignal={openChatSignal}
           externalPromptRequest={externalChatPrompt}
+          onApplyGeneratedMonth={handleApplyAiGeneratedMonth}
+          onApplyScheduleMutation={handleApplyAiScheduleMutation}
           onClose={() => {
             setShowAiAssistant(false);
             try { localStorage.setItem('shiftflow_show_ai_assistant', 'false'); } catch {}

@@ -1,20 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowDown,
   Bot,
+  CalendarPlus,
   Check,
+  CheckCircle2,
   ChevronDown,
+  ChevronUp,
   Copy,
   Database,
+  Eye,
   Maximize2,
   Minimize2,
+  Pencil,
   RefreshCw,
   RotateCcw,
   Send,
   Sparkles,
   Square,
+  Undo2,
   User,
+  Wand2,
   X,
 } from 'lucide-react';
 import { DailyProcessMap, Personnel, ShiftEntry, ShiftSwapRequest } from '../types';
@@ -23,7 +31,16 @@ import {
   getCustomServerUrl,
   isStandaloneAndroidRuntime,
 } from '../utils/firebase';
+import { formatDecimalPersian } from '../utils/fairnessAnalytics';
 import { buildLiveScheduleContext } from '../utils/geminiLiveContext';
+import {
+  formatScoreDeltaFa,
+  GeminiApplyChangesAction,
+  GeminiGenerateMonthAction,
+  parseShiftFlowActions,
+  simulateApplyShiftChangesAction,
+  simulateGenerateMonthAction,
+} from '../utils/geminiScheduleActions';
 import { toPersianDigits } from '../utils/persianDate';
 
 function isStaticOnlyChatOrigin(): boolean {
@@ -116,6 +133,17 @@ export interface GeminiChatbotProps {
   swapRequests?: ShiftSwapRequest[];
   openChatSignal?: number;
   externalPromptRequest?: ExternalChatPromptRequest | null;
+  onApplyGeneratedMonth?: (
+    targetYear: number,
+    targetMonthCode: string,
+    newMonthEntries: ShiftEntry[],
+    mode?: 'apply' | 'preview'
+  ) => void;
+  onApplyScheduleMutation?: (
+    nextSchedule: ShiftEntry[],
+    summaryTitle: string,
+    targetFocus?: { year: number; monthCode: string }
+  ) => void;
   onClose?: () => void;
 }
 
@@ -162,22 +190,22 @@ const PERSONA_OPTIONS: Array<{
   {
     id: 'operations_chief',
     label: 'دستیار جامع مدیریت',
-    summary: 'تحلیل هم‌زمان جدول شیفت، عدالت کاری، هشدارهای خستگی و پروسه‌های تولید ماه جاری.',
+    summary: 'چیدمان تعاملی برنامه ماه جدید، اصلاح تداخل‌ها و تحلیل هم‌زمان شیفت و پروسه‌های تولید.',
     quickPrompts: [
-      'وضعیت کلی شیفت‌ها، تداخل‌ها و پروسه‌های این ماه را خلاصه و ارزیابی کن',
-      'آیا توزیع شیفت‌های شب و ساعات وزنی بین کارشناسان در این ماه عادلانه است؟',
-      'تمام هشدارهای تداخل و خستگی این ماه را بررسی کن و راهکار اصلاح پیشنهاد بده',
+      'برنامه ماه بعد را با حداکثر عدالت و بدون تداخل بچین تا پیش‌نمایش آن را بررسی و تایید کنم',
+      'تمام تداخل‌ها و عدم تعادل‌های این ماه را بررسی کن و بسته اصلاح قابل اعمال برای تایید بده',
+      'وضعیت کلی شیفت‌ها، شاخص عدالت و پروسه‌های این ماه را خلاصه و ارزیابی کن',
       'درخواست‌های جابه‌جایی در انتظار تأیید را از نظر تداخل و عدالت تحلیل کن',
     ],
   },
   {
     id: 'shift_analyst',
     label: 'تحلیل‌گر شیفت و عدالت',
-    summary: 'تمرکز تخصصی بر ساعات وزنی (ضریب ۱.۵ شب)، قوانین استراحت و بهینه‌سازی چیدمان.',
+    summary: 'تمرکز تخصصی بر ساعات وزنی (ضریب ۱.۵ شب)، رفع تداخل و بسته‌های پیشنهادی قابل اعمال.',
     quickPrompts: [
+      'با جابه‌جایی‌های بدون تداخل، توازن ساعات وزنی این ماه را بهینه کن و تغییرات قابل اعمال بده',
+      'برنامه ماه آینده را با توجه به روزهای مرزی ماه قبل و عدالت شیفت‌ها بچین',
       'جدول مقایسه ساعات کاری و امتیاز وزنی کارشناسان این ماه را مرتب کن و نفر پرفشار را مشخص کن',
-      'کدام کارشناسان در این ماه شیفت‌های سنگین یا پشت‌سرهم دارند و چطور اصلاح شوند؟',
-      'برای جایگزینی در شیفت شب آینده، بهترین گزینه با کمترین فشار و بدون تداخل کیست؟',
       'شیفت‌های روزهای تعطیل این ماه بین کارشناسان چطور تقسیم شده است؟',
     ],
   },
@@ -264,7 +292,7 @@ function renderInlineText(text: string, keyPrefix: string): React.ReactNode[] {
 /**
  * Safe lightweight Markdown renderer supporting headings, tables, lists, and fenced code blocks.
  */
-function MarkdownMessageBody({ content }: { content: string }) {
+const MarkdownMessageBody: React.FC<{ content: string }> = ({ content }) => {
   const lines = content.replace(/\r\n/g, '\n').split('\n');
   const elements: React.ReactNode[] = [];
   let i = 0;
@@ -424,7 +452,542 @@ function MarkdownMessageBody({ content }: { content: string }) {
   }
 
   return <div className="space-y-0.5 text-[13px] text-slate-800 break-words">{elements}</div>;
+};
+
+interface AppliedActionRecord {
+  status: 'applied' | 'previewed';
+  previousSchedule: ShiftEntry[];
+  appliedAtLabel: string;
+  description: string;
 }
+
+const GenerateMonthActionCard: React.FC<{
+  action: GeminiGenerateMonthAction;
+  actionKey: string;
+  schedule: ShiftEntry[];
+  personnelList: Personnel[];
+  currentYear: number;
+  currentMonthCode: string;
+  appliedRecord?: AppliedActionRecord;
+  canApply: boolean;
+  onApproveAndApply: (
+    actionKey: string,
+    targetYear: number,
+    targetMonthCode: string,
+    entries: ShiftEntry[],
+    mode: 'apply' | 'preview',
+    label: string
+  ) => void;
+  onUndo: (actionKey: string) => void;
+  onRefinePrompt: (prefill: string) => void;
+}> = ({
+  action,
+  actionKey,
+  schedule,
+  personnelList,
+  currentYear,
+  currentMonthCode,
+  appliedRecord,
+  canApply,
+  onApproveAndApply,
+  onUndo,
+  onRefinePrompt,
+}) => {
+  const [showWorkersTable, setShowWorkersTable] = useState(false);
+  const [showDaysTable, setShowDaysTable] = useState(false);
+
+  const sim = useMemo(
+    () =>
+      simulateGenerateMonthAction(
+        action,
+        schedule,
+        personnelList,
+        currentYear,
+        currentMonthCode
+      ),
+    [action, schedule, personnelList, currentYear, currentMonthCode]
+  );
+
+  const monthTitle = `${sim.targetMonthName} ${toPersianDigits(String(sim.targetYear))}`;
+  const isApplied = appliedRecord?.status === 'applied';
+
+  return (
+    <div className="my-2.5 rounded-xl border border-indigo-200 bg-white shadow-xs overflow-hidden text-right">
+      {/* Header */}
+      <div className="px-3 py-2.5 bg-indigo-50/80 border-b border-indigo-100 flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+            <CalendarPlus size={14} />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-black text-indigo-950 truncate">
+              {action.title || `برنامه پیشنهادی ${monthTitle}`}
+            </div>
+            <div className="text-[11px] font-semibold text-indigo-700/90 tabular-nums">
+              {monthTitle} • {toPersianDigits(String(sim.evaluation.schedule.length))} روز •{' '}
+              <span className={sim.isReplacingExistingMonth ? 'text-amber-700 font-bold' : 'text-emerald-700 font-bold'}>
+                {sim.isReplacingExistingMonth ? 'جایگزینی ماه موجود' : 'ایجاد ماه جدید'}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Key Metrics */}
+      <div className="grid grid-cols-3 divide-x divide-x-reverse divide-slate-100 border-b border-slate-100 bg-slate-50/50 text-center py-2 px-1 tabular-nums">
+        <div>
+          <div className="text-[10px] text-slate-500 font-semibold">شاخص عدالت</div>
+          <div className="text-xs font-black text-emerald-700 mt-0.5">
+            {toPersianDigits(String(sim.fairnessScore))}٪
+          </div>
+        </div>
+        <div>
+          <div className="text-[10px] text-slate-500 font-semibold">شکاف تیم</div>
+          <div className="text-xs font-black text-slate-800 mt-0.5">
+            {formatDecimalPersian(sim.rangeGap)} ساعت
+          </div>
+        </div>
+        <div>
+          <div className="text-[10px] text-slate-500 font-semibold">تداخل بحرانی</div>
+          <div
+            className={`text-xs font-black mt-0.5 ${
+              sim.criticalConflictsCount > 0 ? 'text-rose-600' : 'text-emerald-700'
+            }`}
+          >
+            {toPersianDigits(String(sim.criticalConflictsCount))} مورد
+          </div>
+        </div>
+      </div>
+
+      {/* Constraints & Overrides */}
+      <div className="p-3 space-y-2 text-[11.5px]">
+        {action.notes && (
+          <p className="text-slate-600 leading-relaxed">{action.notes}</p>
+        )}
+
+        {sim.evaluation.constraintReports.length > 0 && (
+          <div className="space-y-1">
+            <div className="text-[10.5px] font-bold text-slate-500">
+              ملاحظات و شروط اعمال‌شده:
+            </div>
+            <ul className="space-y-1">
+              {sim.evaluation.constraintReports.map((rep) => (
+                <li
+                  key={rep.rule.id}
+                  className="flex items-start gap-1.5 text-slate-700 leading-snug"
+                >
+                  {rep.satisfied ? (
+                    <CheckCircle2 size={13} className="text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle size={13} className="text-amber-600 shrink-0 mt-0.5" />
+                  )}
+                  <span>
+                    <strong className="font-bold text-slate-800">{rep.rule.description}</strong>
+                    <span className="text-slate-500"> — {rep.details}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {sim.appliedOverrides.length > 0 && (
+          <div className="space-y-1">
+            <div className="text-[10.5px] font-bold text-slate-500">تغییرات خاص روزها:</div>
+            <ul className="space-y-0.5 text-slate-700 list-disc pr-4">
+              {sim.appliedOverrides.map((txt, idx) => (
+                <li key={idx}>{txt}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {sim.warnings.length > 0 && (
+          <div className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[11px] text-amber-900 space-y-0.5">
+            {sim.warnings.map((w, idx) => (
+              <div key={idx} className="flex items-start gap-1.5">
+                <AlertTriangle size={12} className="shrink-0 mt-0.5 text-amber-600" />
+                <span>{w}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {sim.conflicts.length > 0 && (
+          <div className="rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-1.5 text-[11px] text-rose-900 space-y-0.5">
+            <div className="font-bold">هشدارهای شناسایی‌شده در این پیش‌نویس:</div>
+            {sim.conflicts.slice(0, 4).map((c, idx) => (
+              <div key={idx}>• {c.message}</div>
+            ))}
+          </div>
+        )}
+
+        {/* Expandable Details Controls */}
+        <div className="pt-1 flex flex-wrap items-center gap-3 text-[11px] font-bold text-indigo-700">
+          <button
+            type="button"
+            onClick={() => setShowWorkersTable((p) => !p)}
+            className="inline-flex items-center gap-1 hover:text-indigo-900 cursor-pointer"
+          >
+            {showWorkersTable ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+            <span>آمار کارشناسان ({toPersianDigits(String(sim.evaluation.personSummaries.length))})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowDaysTable((p) => !p)}
+            className="inline-flex items-center gap-1 hover:text-indigo-900 cursor-pointer"
+          >
+            {showDaysTable ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+            <span>مشاهده جدول کامل ({toPersianDigits(String(sim.evaluation.schedule.length))} روز)</span>
+          </button>
+        </div>
+
+        {showWorkersTable && (
+          <div className="overflow-x-auto rounded-lg border border-slate-200">
+            <table className="w-full text-right text-[11px] border-collapse tabular-nums">
+              <thead>
+                <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                  <th className="px-2 py-1 font-bold">کارشناس</th>
+                  <th className="px-2 py-1 font-bold">روز</th>
+                  <th className="px-2 py-1 font-bold">شب</th>
+                  <th className="px-2 py-1 font-bold">کمکی</th>
+                  <th className="px-2 py-1 font-bold">وزنی</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {sim.evaluation.personSummaries.map((p) => (
+                  <tr key={p.name}>
+                    <td className="px-2 py-1 font-bold text-slate-800 whitespace-nowrap">{p.name}</td>
+                    <td className="px-2 py-1">{toPersianDigits(String(p.dayShifts))}</td>
+                    <td className="px-2 py-1">{toPersianDigits(String(p.nightShifts))}</td>
+                    <td className="px-2 py-1">
+                      {toPersianDigits(String((p.extraDayShifts || 0) + (p.extraNightShifts || 0)))}
+                    </td>
+                    <td className="px-2 py-1 font-bold text-indigo-700">
+                      {formatDecimalPersian(p.weightedHours)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {showDaysTable && (
+          <div className="max-h-56 overflow-y-auto overflow-x-auto rounded-lg border border-slate-200">
+            <table className="w-full text-right text-[10.5px] border-collapse tabular-nums">
+              <thead className="sticky top-0 bg-slate-100 text-slate-700 border-b border-slate-200">
+                <tr>
+                  <th className="px-2 py-1 font-bold">تاریخ</th>
+                  <th className="px-2 py-1 font-bold">روز</th>
+                  <th className="px-2 py-1 font-bold">شیفت روز</th>
+                  <th className="px-2 py-1 font-bold">شیفت شب</th>
+                  <th className="px-2 py-1 font-bold">آنکال</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {sim.evaluation.schedule.map((row) => (
+                  <tr key={row.date} className={row.isHoliday ? 'bg-rose-50/40' : ''}>
+                    <td className="px-2 py-1 whitespace-nowrap font-semibold">
+                      {toPersianDigits(row.date)}
+                    </td>
+                    <td className="px-2 py-1 whitespace-nowrap">
+                      {row.dayName}
+                      {row.isHoliday ? ' (تعطیل)' : ''}
+                    </td>
+                    <td className="px-2 py-1">
+                      {[row.dayShiftPerson, ...(row.extraDayPersons || [])].join(' + ')}
+                    </td>
+                    <td className="px-2 py-1">
+                      {[row.nightShiftPerson, ...(row.extraNightPersons || [])].join(' + ')}
+                    </td>
+                    <td className="px-2 py-1">{row.onCallPerson}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Footer Approval Bar */}
+      <div className="px-3 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+        {isApplied ? (
+          <>
+            <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-emerald-700">
+              <CheckCircle2 size={15} />
+              <span>در برنامه اعمال و همگام‌سازی شد ({appliedRecord.appliedAtLabel})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onUndo(actionKey)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-bold transition cursor-pointer"
+            >
+              <Undo2 size={13} />
+              <span>لغو و بازگشت به قبل</span>
+            </button>
+          </>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5 w-full">
+            <button
+              type="button"
+              disabled={!canApply}
+              onClick={() =>
+                onApproveAndApply(
+                  actionKey,
+                  sim.targetYear,
+                  sim.targetMonthCode,
+                  sim.evaluation.schedule,
+                  'apply',
+                  `اعمال برنامه ${monthTitle}`
+                )
+              }
+              className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11.5px] font-extrabold transition cursor-pointer"
+            >
+              <Check size={14} />
+              <span>تایید و اعمال در برنامه</span>
+            </button>
+            <button
+              type="button"
+              disabled={!canApply}
+              onClick={() =>
+                onApproveAndApply(
+                  actionKey,
+                  sim.targetYear,
+                  sim.targetMonthCode,
+                  sim.evaluation.schedule,
+                  'preview',
+                  `پیش‌نمایش ${monthTitle}`
+                )
+              }
+              className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg border border-indigo-200 bg-white hover:bg-indigo-50 disabled:opacity-50 text-indigo-800 text-[11px] font-bold transition cursor-pointer"
+              title="نمایش موقت روی جدول اصلی تقویم پیش از ذخیره نهایی"
+            >
+              <Eye size={13} />
+              <span>روی جدول اصلی</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onRefinePrompt(`اصلاح در برنامه پیشنهادی ${monthTitle}: `)
+              }
+              className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-bold transition cursor-pointer"
+              title="ارسال اصلاحیه جدید به Gemini"
+            >
+              <Pencil size={13} />
+              <span>اصلاح</span>
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const ApplyChangesActionCard: React.FC<{
+  action: GeminiApplyChangesAction;
+  actionKey: string;
+  schedule: ShiftEntry[];
+  personnelList: Personnel[];
+  currentYear: number;
+  currentMonthCode: string;
+  appliedRecord?: AppliedActionRecord;
+  canApply: boolean;
+  onApplyMutation: (
+    actionKey: string,
+    nextSchedule: ShiftEntry[],
+    title: string,
+    targetFocus?: { year: number; monthCode: string }
+  ) => void;
+  onUndo: (actionKey: string) => void;
+  onRefinePrompt: (prefill: string) => void;
+}> = ({
+  action,
+  actionKey,
+  schedule,
+  personnelList,
+  currentYear,
+  currentMonthCode,
+  appliedRecord,
+  canApply,
+  onApplyMutation,
+  onUndo,
+  onRefinePrompt,
+}) => {
+  const sim = useMemo(
+    () =>
+      simulateApplyShiftChangesAction(
+        action,
+        schedule,
+        personnelList,
+        currentYear,
+        currentMonthCode
+      ),
+    [action, schedule, personnelList, currentYear, currentMonthCode]
+  );
+
+  const isApplied = appliedRecord?.status === 'applied';
+
+  return (
+    <div className="my-2.5 rounded-xl border border-amber-200 bg-white shadow-xs overflow-hidden text-right">
+      {/* Header */}
+      <div className="px-3 py-2.5 bg-amber-50/80 border-b border-amber-100 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-amber-600 text-white flex items-center justify-center shrink-0">
+            <Wand2 size={14} />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-black text-amber-950 truncate">
+              {action.title || 'پیشنهاد اصلاح تداخل و تعادل عدالت'}
+            </div>
+            <div className="text-[11px] font-semibold text-amber-800/85 tabular-nums">
+              {sim.affectedMonthLabel} • {toPersianDigits(String(sim.appliedCount))} تغییر آماده اجرا
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Before -> After Impact Strip */}
+      {!isApplied && sim.appliedCount > 0 && (
+        <div className="grid grid-cols-3 divide-x divide-x-reverse divide-slate-100 border-b border-slate-100 bg-slate-50/50 text-center py-2 px-1 tabular-nums">
+          <div>
+            <div className="text-[10px] text-slate-500 font-semibold">تداخل و خستگی</div>
+            <div className="text-xs font-black mt-0.5">
+              <span className="text-slate-500">{toPersianDigits(String(sim.conflictsBeforeCount))}</span>
+              <span className="mx-1 text-slate-400">←</span>
+              <span
+                className={
+                  sim.conflictsAfterCount < sim.conflictsBeforeCount
+                    ? 'text-emerald-700'
+                    : sim.conflictsAfterCount > sim.conflictsBeforeCount
+                    ? 'text-rose-600'
+                    : 'text-slate-800'
+                }
+              >
+                {toPersianDigits(String(sim.conflictsAfterCount))}
+              </span>
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] text-slate-500 font-semibold">شاخص عدالت</div>
+            <div className="text-xs font-black mt-0.5">
+              <span className="text-slate-500">{toPersianDigits(String(sim.fairnessScoreBefore))}٪</span>
+              <span className="mx-1 text-slate-400">←</span>
+              <span
+                className={
+                  sim.fairnessScoreAfter >= sim.fairnessScoreBefore
+                    ? 'text-emerald-700'
+                    : 'text-amber-700'
+                }
+              >
+                {toPersianDigits(String(sim.fairnessScoreAfter))}٪
+              </span>
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] text-slate-500 font-semibold">تغییر شکاف تیم</div>
+            <div className="text-xs font-black text-slate-800 mt-0.5">
+              {formatScoreDeltaFa(sim.gapBefore, sim.gapAfter, 'ساعت')}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Operations List */}
+      <div className="p-3 space-y-2 text-[11.5px]">
+        {action.rationale && (
+          <p className="text-slate-600 leading-relaxed">{action.rationale}</p>
+        )}
+
+        {sim.appliedDescriptions.length > 0 ? (
+          <ul className="space-y-1.5">
+            {sim.appliedDescriptions.map((desc, idx) => (
+              <li key={idx} className="flex items-start gap-1.5 text-slate-800 leading-snug">
+                <CheckCircle2 size={13} className="text-indigo-600 shrink-0 mt-0.5" />
+                <span className="font-semibold">{desc}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 text-[11px]">
+            این تغییرات با وضعیت فعلی جدول تطبیق پیدا نکرد (ممکن است جدول قبلاً تغییر کرده باشد).
+          </div>
+        )}
+
+        {sim.newConflictsIntroduced.length > 0 && !isApplied && (
+          <div className="rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-1.5 text-[11px] text-rose-900 space-y-0.5">
+            <div className="font-bold flex items-center gap-1">
+              <AlertTriangle size={12} className="text-rose-600" />
+              <span>هشدار: این تغییرات تداخل جدید ایجاد می‌کند:</span>
+            </div>
+            {sim.newConflictsIntroduced.slice(0, 3).map((c, idx) => (
+              <div key={idx}>• {c.description}</div>
+            ))}
+          </div>
+        )}
+
+        {sim.warnings.length > 0 && (
+          <div className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[11px] text-amber-900 space-y-0.5">
+            {sim.warnings.map((w, idx) => (
+              <div key={idx}>• {w}</div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Footer Approval */}
+      <div className="px-3 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+        {isApplied ? (
+          <>
+            <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-emerald-700">
+              <CheckCircle2 size={15} />
+              <span>تغییرات اعمال و همگام‌سازی شد ({appliedRecord.appliedAtLabel})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onUndo(actionKey)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-bold transition cursor-pointer"
+            >
+              <Undo2 size={13} />
+              <span>لغو و بازگشت به قبل</span>
+            </button>
+          </>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5 w-full">
+            <button
+              type="button"
+              disabled={!canApply || sim.appliedCount === 0}
+              onClick={() =>
+                onApplyMutation(
+                  actionKey,
+                  sim.nextSchedule,
+                  action.title || `اعمال اصلاحات ${sim.affectedMonthLabel}`,
+                  { year: sim.targetYear, monthCode: sim.targetMonthCode }
+                )
+              }
+              className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11.5px] font-extrabold transition cursor-pointer"
+            >
+              <Check size={14} />
+              <span>تایید و اعمال تغییرات</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onRefinePrompt(
+                  `برای ${action.title || sim.affectedMonthLabel} یک جایگزین بدون هیچ تداخل جدید و با عدالت بهتر پیشنهاد بده: `
+                )
+              }
+              className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-bold transition cursor-pointer"
+            >
+              <Pencil size={13} />
+              <span>اصلاح پیشنهاد</span>
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
 
 export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
   schedule,
@@ -436,6 +999,8 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
   swapRequests,
   openChatSignal,
   externalPromptRequest,
+  onApplyGeneratedMonth,
+  onApplyScheduleMutation,
   onClose,
 }) => {
   // Restore persisted settings & conversation
@@ -473,6 +1038,7 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
   const [isStreaming, setIsStreaming] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState<boolean>(false);
+  const [appliedActions, setAppliedActions] = useState<Record<string, AppliedActionRecord>>({});
 
   const threadRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -667,6 +1233,10 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
             scheduleSummary: liveSnapshot.scheduleSummary,
             processesSummary: liveSnapshot.processesSummary,
             swapRequestsSummary: liveSnapshot.swapRequestsSummary,
+            existingMonthsSummary: liveSnapshot.existingMonthsSummary,
+            fairnessOverview: liveSnapshot.fairnessOverview,
+            recommendedNextMonth: liveSnapshot.recommendedNextMonth,
+            tailBoundarySummary: liveSnapshot.tailBoundarySummary,
           }
         : null;
 
@@ -687,7 +1257,11 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
 
       try {
         let response: Response | null = null;
+        let fallbackSameOriginErrorRes: Response | null = null;
         let usedJsonFallback = false;
+
+        const isUnavailableOrAuth = (status: number) =>
+          status === 405 || status === 404 || status === 503 || status === 401 || status === 403;
 
         // 1. Try same-origin API first when running on a server-capable host (AI Studio, Cloudflare Pages, Vercel, localhost)
         if (!isStaticOnlyChatOrigin()) {
@@ -695,16 +1269,20 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
           if (sameOriginRes.status === 405 || sameOriginRes.status === 404) {
             // Try non-streaming JSON endpoint on same-origin before switching to remote Worker relay
             const jsonRes = await postChat('', false);
-            if (jsonRes.status !== 405 && jsonRes.status !== 404) {
+            if (!isUnavailableOrAuth(jsonRes.status)) {
               response = jsonRes;
               usedJsonFallback = true;
+            } else if (jsonRes.status === 503 || jsonRes.status === 401 || jsonRes.status === 403) {
+              fallbackSameOriginErrorRes = jsonRes;
             }
+          } else if (sameOriginRes.status === 503 || sameOriginRes.status === 401 || sameOriginRes.status === 403) {
+            fallbackSameOriginErrorRes = sameOriginRes;
           } else {
             response = sameOriginRes;
           }
         }
 
-        // 2. Fallback for GitHub Pages, Android APK, or static hosts where same-origin returned 405/404:
+        // 2. Fallback for GitHub Pages, Android APK, static hosts, or local dev hosts without an active key:
         //    Probe remote Cloudflare Pages & Worker endpoints via GET /api/chat/health.
         if (!response) {
           const remoteBases = getRemoteChatBases();
@@ -733,6 +1311,10 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
             } else {
               response = remoteRes;
             }
+          }
+
+          if (!response && fallbackSameOriginErrorRes) {
+            response = fallbackSameOriginErrorRes;
           }
 
           if (!response) {
@@ -976,6 +1558,89 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
       });
     }
   }, [externalPromptRequest, isStreaming, sendMessage]);
+
+  const handleApproveGeneratedMonthAction = useCallback(
+    (
+      actionKey: string,
+      targetYear: number,
+      targetMonthCode: string,
+      entries: ShiftEntry[],
+      mode: 'apply' | 'preview',
+      label: string
+    ) => {
+      if (!onApplyGeneratedMonth) return;
+      const snapshot = schedule.map((e) => ({
+        ...e,
+        extraDayPersons: e.extraDayPersons ? [...e.extraDayPersons] : undefined,
+        extraNightPersons: e.extraNightPersons ? [...e.extraNightPersons] : undefined,
+      }));
+      setAppliedActions((prev) => {
+        const existingBackup = prev[actionKey]?.previousSchedule;
+        return {
+          ...prev,
+          [actionKey]: {
+            status: mode === 'apply' ? 'applied' : 'previewed',
+            previousSchedule: existingBackup || snapshot,
+            appliedAtLabel: formatTimeFa(new Date().toISOString()),
+            description: label,
+          },
+        };
+      });
+      onApplyGeneratedMonth(targetYear, targetMonthCode, entries, mode);
+    },
+    [onApplyGeneratedMonth, schedule]
+  );
+
+  const handleApplyMutationAction = useCallback(
+    (
+      actionKey: string,
+      nextSchedule: ShiftEntry[],
+      title: string,
+      targetFocus?: { year: number; monthCode: string }
+    ) => {
+      if (!onApplyScheduleMutation) return;
+      const snapshot = schedule.map((e) => ({
+        ...e,
+        extraDayPersons: e.extraDayPersons ? [...e.extraDayPersons] : undefined,
+        extraNightPersons: e.extraNightPersons ? [...e.extraNightPersons] : undefined,
+      }));
+      setAppliedActions((prev) => ({
+        ...prev,
+        [actionKey]: {
+          status: 'applied',
+          previousSchedule: snapshot,
+          appliedAtLabel: formatTimeFa(new Date().toISOString()),
+          description: title,
+        },
+      }));
+      onApplyScheduleMutation(nextSchedule, title, targetFocus);
+    },
+    [onApplyScheduleMutation, schedule]
+  );
+
+  const handleUndoAppliedAction = useCallback(
+    (actionKey: string) => {
+      const record = appliedActions[actionKey];
+      if (!record || !onApplyScheduleMutation) return;
+      onApplyScheduleMutation(
+        record.previousSchedule,
+        `بازگردانی و لغو «${record.description}»`
+      );
+      setAppliedActions((prev) => {
+        const next = { ...prev };
+        delete next[actionKey];
+        return next;
+      });
+    },
+    [appliedActions, onApplyScheduleMutation]
+  );
+
+  const handleRefinePrompt = useCallback((prefill: string) => {
+    setInputValue(prefill);
+    setTimeout(() => {
+      textareaRef.current?.focus();
+    }, 30);
+  }, []);
 
   const handleRetryLast = (failedModelMessageId: string) => {
     const idx = messages.findIndex((m) => m.id === failedModelMessageId);
@@ -1249,7 +1914,64 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
                   ) : (
                     <div>
                       {msg.content ? (
-                        <MarkdownMessageBody content={msg.content} />
+                        (() => {
+                          const parsedMsg = parseShiftFlowActions(msg.content);
+                          return (
+                            <div className="space-y-1.5">
+                              {parsedMsg.segments.map((seg, sIdx) => {
+                                if (seg.kind === 'prose') {
+                                  return (
+                                    <MarkdownMessageBody
+                                      key={`seg-p-${msg.id}-${sIdx}`}
+                                      content={seg.text}
+                                    />
+                                  );
+                                }
+                                const actionKey = `${msg.id}:${seg.actionIndex}`;
+                                if (seg.action.type === 'generate_month_schedule') {
+                                  return (
+                                    <GenerateMonthActionCard
+                                      key={actionKey}
+                                      action={seg.action}
+                                      actionKey={actionKey}
+                                      schedule={schedule}
+                                      personnelList={personnelList}
+                                      currentYear={currentYear}
+                                      currentMonthCode={currentMonthCode}
+                                      appliedRecord={appliedActions[actionKey]}
+                                      canApply={Boolean(onApplyGeneratedMonth) && !isStreaming}
+                                      onApproveAndApply={handleApproveGeneratedMonthAction}
+                                      onUndo={handleUndoAppliedAction}
+                                      onRefinePrompt={handleRefinePrompt}
+                                    />
+                                  );
+                                }
+                                return (
+                                  <ApplyChangesActionCard
+                                    key={actionKey}
+                                    action={seg.action}
+                                    actionKey={actionKey}
+                                    schedule={schedule}
+                                    personnelList={personnelList}
+                                    currentYear={currentYear}
+                                    currentMonthCode={currentMonthCode}
+                                    appliedRecord={appliedActions[actionKey]}
+                                    canApply={Boolean(onApplyScheduleMutation) && !isStreaming}
+                                    onApplyMutation={handleApplyMutationAction}
+                                    onUndo={handleUndoAppliedAction}
+                                    onRefinePrompt={handleRefinePrompt}
+                                  />
+                                );
+                              })}
+                              {parsedMsg.hasIncompleteActionBlock && (
+                                <div className="my-2 px-3 py-2 rounded-lg border border-indigo-200 bg-indigo-50/70 flex items-center gap-2 text-xs font-bold text-indigo-800">
+                                  <span className="w-3.5 h-3.5 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin shrink-0" />
+                                  <span>در حال آماده‌سازی کارت تایید و اعمال تغییرات...</span>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()
                       ) : msg.isStreaming ? (
                         <div className="flex items-center gap-2 py-1 text-xs font-semibold text-slate-500">
                           <span className="w-3.5 h-3.5 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin shrink-0" />
