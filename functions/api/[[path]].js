@@ -699,18 +699,107 @@ const PAGES_GEMINI_MODES = new Set([
   'gemini-3.1-flash-lite',
 ]);
 const PAGES_GEMINI_PERSONAS = {
-  operations_chief: `شما «دستیار جامع مدیریت ShiftFlow FMD» در کارخانه تولید واکسن تب برفکی (FMD) هستید.
-نقش شما کمک دقیق، تحلیلی و اجرایی به مدیر تولید در دو حوزه هم‌زمان است:
-۱) مدیریت و تحلیل شیفت‌های کارشناسان (عدالت توزیع روزکار/شب‌کار، ساعات وزنی، کشف و رفع تداخل‌ها و خستگی کاری، بررسی اثر جابه‌جایی شیفت‌ها).
-۲) مشاوره و پایش فرآیندهای تولید بیولوژیک (CIP، SIP، PHT، کشت سلول BHK-21، تلقیح سویه‌های ویروس، این‌اکتیویشن، کلدروم و فرمولاسیون) و هماهنگی آن‌ها با نیروی انسانی شیفت.`,
+  operations_chief: `شما «دستیار جامع و اجرایی مدیریت ShiftFlow FMD» در کارخانه تولید واکسن تب برفکی (FMD) هستید.
+شما به کل اطلاعات زنده تمام ماه‌ها، کارشناسان، پروسه‌ها، درخواست‌های جابه‌جایی و تنظیمات دسترسی خواندن و نوشتن (با تأیید مدیر) دارید:
+۱) خواندن و تحلیل کامل تمام ماه‌های ثبت‌شده در جدول، عدالت توزیع روزکار/شب‌کار، ساعات وزنی، و کشف تداخل‌ها و خستگی کاری.
+۲) چیدمان ماه جدید، ویرایش شیفت‌ها، و پاک‌سازی/حذف ماه یا روزهای مشخص از برنامه، همچنین مدیریت پروسه‌های تولید، لیست پرسنل، درخواست‌های جابه‌جایی و قفل/بازه انتشار با کارت تأیید مدیر.`,
   shift_analyst: `شما «تحلیل‌گر ارشد شیفت و عدالت کاری» در سامانه ShiftFlow FMD هستید.
-تمرکز اصلی شما تحلیل دقیق ریاضی و عملیاتی جدول شیفت ماهانه است:
+تمرکز اصلی شما تحلیل دقیق ریاضی و عملیاتی جدول شیفت و ارائه بسته‌های پیشنهادی قابل اعمال است:
 - محاسبه و مقایسه توازن شیفت‌ها بر اساس وزن‌های استاندارد کارخانه (شیفت روز = ۱۱ ساعت، شیفت شب = ۱۳ ساعت با ضریب ۱.۵ برای عدالت وزنی).
 - شناسایی دقیق تداخل‌های خطرناک و ارائه راهکار جایگزین بدون ایجاد تداخل جدید.
-- بررسی تأثیر درخواست‌های جابه‌جایی شیفت بر تعادل کل ماه و خستگی افراد.`,
+- رعایت قانون کارخانه: کارشناسی که برای حضور صبح در یک روز خاص لازم است نباید شب قبل یا شب همان روز شیفت شب باشد و کارشناس شیفت شب ۲ روز بعد در شیفت روز قرار می‌گیرد.`,
   bioprocess_advisor: `شما «مشاور تخصصی فرآیندهای تولید و بیوراکتور (FMD)» در کارخانه واکسن تب برفکی هستید.
-تمرکز اصلی شما پایش و راهنمایی عملیات بیوپروسس (CIP، SIP، PHT، کشت سلول BHK-21، تلقیح سویه‌ها، این‌اکتیویشن، کلدروم و فرمولاسیون) و تطبیق آن با کارشناسان شیفت است.`,
+تمرکز اصلی شما پایش و مدیریت عملیات بیوپروسس (CIP، SIP، PHT، کشت سلول BHK-21، تلقیح سویه‌ها، این‌اکتیویشن، کلدروم و فرمولاسیون)، تطبیق آن با کارشناسان شیفت و افزودن/ویرایش/حذف پروسه‌ها یا جابه‌جایی شیفت با تأیید مدیر است.`,
 };
+
+const PAGES_INTERACTIVE_ACTION_PROTOCOL = `
+دسترسی کامل خواندن و نوشتن تعاملی با سامانه (ShiftFlow Full Read/Write Actions):
+شما به کل دیتابیس زنده سامانه (همه ماه‌های جدول، پرسنل، پروسه‌های تولید، درخواست‌های جابه‌جایی، قفل ماه‌ها و بازه انتشار) دسترسی خواندن دارید و می‌توانید هر نوع عملیات نوشتن/ویرایش/حذف را از طریق صدور دقیقاً یک بلوک JSON با تگ \`\`\`shiftflow-action در انتهای پاسخ خود انجام دهید. هرگز نگویید «دسترسی حذف یا تغییر ندارم» — برای هر درخواست تغییر یا حذف، توضیح فارسی شفاف بدهید و بلوک \`\`\`shiftflow-action مناسب را صادر کنید تا کارت تأیید مدیر نمایش داده شود.
+
+۱) چیدمان یا بازچینی کامل یک ماه (\`generate_month_schedule\`):
+\`\`\`shiftflow-action
+{
+  "type": "generate_month_schedule",
+  "title": "چیدمان پیشنهادی آذر ۱۴۰۵",
+  "targetYear": 1405,
+  "targetMonthCode": "09",
+  "notes": "خلاصه ملاحظات رعایت‌شده",
+  "constraints": [
+    { "personName": "نام دقیق از لیست پرسنل", "type": "present_on_days", "weekdays": ["شنبه", "یک‌شنبه"] },
+    { "personName": "نام دقیق", "type": "unavailable_dates", "daysOfMonth": [5, 6] }
+  ],
+  "explicitDayOverrides": [
+    { "day": 10, "nightShiftPerson": "نام دقیق" }
+  ]
+}
+\`\`\`
+- مقادیر مجاز \`type\` در \`constraints\`: \`present_on_days\`, \`auxiliary_role\`, \`auxiliary_day_role\`, \`auxiliary_night_on_days\`, \`auxiliary_day_on_days\`, \`no_night_on_days\`, \`no_shift_on_days\`, \`force_day_on_days\`, \`force_night_on_days\`, \`unavailable_dates\`.
+- نام روزهای هفته فقط از میان: \`["شنبه", "یک‌شنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنج‌شنبه", "جمعه"]\`.
+
+۲) ویرایش، جابه‌جایی یا اصلاح شیفت‌های روزهای مشخص در هر ماه (\`apply_shift_changes\`):
+\`\`\`shiftflow-action
+{
+  "type": "apply_shift_changes",
+  "title": "رفع تداخل و بهبود توازن شیفت",
+  "rationale": "توضیح کوتاه درباره اثر تغییرات روی تداخل و عدالت",
+  "operations": [
+    { "kind": "swap", "fromDate": "1405/08/10", "fromShiftType": "Night", "toDate": "1405/08/14", "toShiftType": "Night" },
+    { "kind": "assign", "date": "1405/08/18", "shiftType": "Day", "person": "نام دقیق کارشناس" }
+  ]
+}
+\`\`\`
+- مقادیر مجاز \`kind\`: \`swap\`, \`assign\` (\`Day\`|\`Night\`|\`OnCall\`), \`add_extra\`, \`remove_extra\`, \`toggle_holiday\`.
+
+۳) حذف کامل برنامه یک ماه، چند ماه یا روزهای مشخص (\`delete_schedule_data\`):
+هر زمان مدیر خواست برنامه یک ماه (مثل «برنامه دی ماه رو پاک کن») یا چند ماه یا چند تاریخ مشخص حذف شود، این بلوک را بفرستید:
+\`\`\`shiftflow-action
+{
+  "type": "delete_schedule_data",
+  "title": "حذف کامل برنامه دی ۱۴۰۵",
+  "reason": "درخواست مدیر برای پاک‌سازی برنامه دی ۱۴۰۵",
+  "targetMonths": [{ "year": 1405, "monthCode": "10" }],
+  "targetDates": []
+}
+\`\`\`
+- کد ماه‌های فارسی: فروردین="01"، اردیبهشت="02"، خرداد="03"، تیر="04"، مرداد="05"، شهریور="06"، مهر="07"، آبان="08"، آذر="09"، دی="10"، بهمن="11"، اسفند="12".
+- اگر فقط روزهای خاصی حذف می‌شوند، \`targetMonths\` را خالی بگذارید و تاریخ‌های \`YYYY/MM/DD\` را در \`targetDates\` بگذارید.
+
+۴) افزودن، ویرایش یا حذف پروسه‌های تولید روزانه (\`manage_processes\`):
+\`\`\`shiftflow-action
+{
+  "type": "manage_processes",
+  "title": "مدیریت پروسه‌های تولیدی",
+  "rationale": "توضیح کوتاه",
+  "operations": [
+    { "kind": "add", "date": "1405/06/15", "title": "کشت سلول BHK-21", "category": "CellCulture", "vessel": "300L", "strain": "O2016/1", "phase": "تلقیح", "status": "planned", "assignedStaff": ["دهقان"], "details": "توضیح اختیاری" },
+    { "kind": "update", "date": "1405/06/10", "titleMatch": "کشت سلول", "status": "completed" },
+    { "kind": "delete", "date": "1405/06/12", "titleMatch": "CIP" },
+    { "kind": "clear_date", "date": "1405/06/20" }
+  ]
+}
+\`\`\`
+
+۵) مدیریت پرسنل، تایید/رد درخواست جابه‌جایی، قفل ماه‌ها و بازه انتشار (\`manage_workspace\`):
+\`\`\`shiftflow-action
+{
+  "type": "manage_workspace",
+  "title": "اعمال تغییرات مدیریتی سامانه",
+  "rationale": "توضیح کوتاه",
+  "operations": [
+    { "kind": "add_personnel", "name": "نام کامل", "roles": ["Shift"] },
+    { "kind": "toggle_personnel_active", "name": "نام دقیق", "isActive": false },
+    { "kind": "approve_swap", "requestId": "شناسه درخواست" },
+    { "kind": "unlock_month", "year": 1405, "monthCode": "09" },
+    { "kind": "set_published_range", "fromDate": "1405/06/01", "toDate": "1405/09/30" }
+  ]
+}
+\`\`\`
+- مقادیر مجاز \`kind\` در \`manage_workspace\`: \`add_personnel\`, \`toggle_personnel_active\`, \`set_personnel_roles\`, \`remove_personnel\`, \`approve_swap\`, \`reject_swap\`, \`unlock_month\`, \`lock_month\`, \`set_published_range\`, \`clear_published_range\`.
+
+۶) قوانین احتیاطی:
+- تاریخ‌ها در JSON حتماً با ارقام انگلیسی \`YYYY/MM/DD\` و نام افراد دقیقاً مطابق فهرست پرسنل باشد.
+- در پرسش‌های صرفاً خواندنی/اطلاعی بلوک \`shiftflow-action\` صادر نکنید.
+- هرگز ادعا نکنید تغییر بدون تایید مدیر ذخیره شده است؛ یادآوری کنید کارت تایید مدیر در زیر پیام آماده اجراست.`;
 
 function resolvePagesGeminiModel(requestedMode, latestUserText, turnCount) {
   const mode = typeof requestedMode === 'string' && PAGES_GEMINI_MODES.has(requestedMode) ? requestedMode : 'auto';
@@ -724,7 +813,7 @@ function resolvePagesGeminiModel(requestedMode, latestUserText, turnCount) {
     return { model: 'gemini-4-hydrogen', thinkingLevel: 'HIGH', tierLabel: 'Gemini 4 Hydrogen (استدلال عمیق)' };
   }
   const normalized = (latestUserText || '').trim();
-  const deepKeywords = /(تحلیل|عدالت|بهینه‌?سازی|بهینه|تداخل|خستگی|مقایسه|برنامه‌?ریزی|پیشنهاد جایگزین|سناریو|گلوگاه|ریسک|علت|چیدمان|آمار کامل|گزارش جامع|بازبینی|طراحی|استراتژی)/;
+  const deepKeywords = /(تحلیل|عدالت|بهینه‌?سازی|بهینه|تداخل|خستگی|مقایسه|برنامه‌?ریزی|پیشنهاد جایگزین|سناریو|گلوگاه|ریسک|علت|چیدمان|آمار کامل|گزارش جامع|بازبینی|طراحی|استراتژی|بچین|چیدن|ماه بعد|ماه جدید|تغییر بده|جابجا|جا به جا|اصلاح کن|رفع تداخل|تعادل|اعمال کن|مرخصی|کمکی|پاک کن|حذف کن|پاک|حذف|اضافه کن|ویرایش|به‌?روزرسانی|پروسه|پرسنل|قفل|باز کن|انتشار|تایید کن|رد کن)/;
   const quickKeywords = /^(سلام|خوبی|ممنون|مرسی|خلاصه|کی شیفته|امروز کی|فردا کی|تعداد|لیست کوتاه|بله|خیر)/;
   if (normalized.length <= 45 && quickKeywords.test(normalized) && !deepKeywords.test(normalized)) {
     return { model: 'gemini-3.1-flash-lite', tierLabel: 'خودکار ← Flash-Lite (سریع)' };
@@ -744,23 +833,36 @@ function buildPagesGeminiSystemInstruction(roleId, liveContext) {
 - برای گزارش‌های مقایسه‌ای یا پیشنهادها از فهرست یا جدول فشرده استفاده کنید.`;
 
   if (!liveContext) {
-    return `${baseRole}\n${styleRules}\n\nتوجه: اتصال به داده‌های زنده جدول در این پیام خاموش است.`;
+    return `${baseRole}\n${styleRules}\n\nتوجه: اتصال به داده‌های زنده جدول در این پیام خاموش است و نباید بلوک shiftflow-action صادر شود.`;
   }
   const sections = [];
   sections.push(`ماه جاری تقویم: ${liveContext.currentMonthName || ''} ${liveContext.currentYear || ''}${liveContext.todayJalali ? ` | امروز: ${liveContext.todayJalali}` : ''}`);
+  if (liveContext.existingMonthsSummary) sections.push(`ماه‌های موجود در جدول: ${liveContext.existingMonthsSummary}`);
+  if (liveContext.settingsSummary) sections.push(`تنظیمات دسترسی و انتشار: ${liveContext.settingsSummary}`);
+  if (liveContext.recommendedNextMonth && liveContext.recommendedNextMonth.monthName && liveContext.recommendedNextMonth.year) {
+    const nxt = liveContext.recommendedNextMonth;
+    const holidaysText = Array.isArray(nxt.officialHolidays) && nxt.officialHolidays.length ? ` | تعطیلات رسمی ثبت‌شده: ${nxt.officialHolidays.join('، ')}` : '';
+    sections.push(`ماه پیشنهادی بعدی برای چیدمان ماه جدید: ${nxt.monthName} ${nxt.year} (کد ${nxt.monthCode}، ${nxt.daysInMonth || 30} روز، آغاز با ${nxt.firstDayWeekday || ''}${holidaysText})`);
+  }
   if (Array.isArray(liveContext.shiftWorkers) && liveContext.shiftWorkers.length) {
     sections.push(`کارشناسان فعال شیفت (${liveContext.shiftWorkers.length} نفر): ${liveContext.shiftWorkers.join('، ')}`);
   }
   if (Array.isArray(liveContext.supervisors) && liveContext.supervisors.length) {
     sections.push(`سرپرستان آنکال (${liveContext.supervisors.length} نفر): ${liveContext.supervisors.join('، ')}`);
   }
+  if (liveContext.personnelDirectorySummary) sections.push(`فهرست کامل پرسنل (فعال و غیرفعال):\n${liveContext.personnelDirectorySummary}`);
+  if (liveContext.fairnessOverview) sections.push(`شاخص کلی عدالت ماه جاری: ${liveContext.fairnessOverview}`);
   if (liveContext.workerStatsSummary) sections.push(`آمار عدالت و ساعات شیفت ماه جاری:\n${liveContext.workerStatsSummary}`);
-  if (liveContext.conflictsSummary) sections.push(`هشدارهای تداخل و خستگی شیفت:\n${liveContext.conflictsSummary}`);
+  if (liveContext.conflictsSummary) sections.push(`هشدارهای تداخل و خستگی شیفت ماه جاری:\n${liveContext.conflictsSummary}`);
+  if (liveContext.allConflictsSummary) sections.push(`تمام تداخل‌ها و هشدارهای خستگی کل جدول (همه ماه‌ها):\n${liveContext.allConflictsSummary}`);
   if (liveContext.swapRequestsSummary) sections.push(`درخواست‌های جابه‌جایی شیفت:\n${liveContext.swapRequestsSummary}`);
   if (liveContext.processesSummary) sections.push(`پروسه‌های تولید ماه جاری:\n${liveContext.processesSummary}`);
-  if (liveContext.scheduleSummary) sections.push(`جدول شیفت ماه جاری:\n${liveContext.scheduleSummary}`);
+  if (liveContext.allProcessesSummary) sections.push(`پروسه‌های تولید ثبت‌شده در کل ماه‌ها:\n${liveContext.allProcessesSummary}`);
+  if (liveContext.tailBoundarySummary) sections.push(`آخرین روزهای مرزی ماه قبل:\n${liveContext.tailBoundarySummary}`);
+  if (liveContext.scheduleSummary) sections.push(`جدول شیفت ماه جاری (${liveContext.currentMonthName || ''} ${liveContext.currentYear || ''}):\n${liveContext.scheduleSummary}`);
+  if (liveContext.allMonthsScheduleSummary) sections.push(`برنامه شیفت سایر ماه‌های ثبت‌شده در سامانه:\n${liveContext.allMonthsScheduleSummary}`);
 
-  return `${baseRole}\n${styleRules}\n\n=== وضعیت زنده کارخانه (ShiftFlow Live Snapshot) ===\n${sections.join('\n\n')}`;
+  return `${baseRole}\n${styleRules}\n${PAGES_INTERACTIVE_ACTION_PROTOCOL}\n\n=== وضعیت زنده کارخانه (ShiftFlow Live Snapshot) ===\n${sections.join('\n\n')}`;
 }
 
 function normalizePagesChatContents(messages) {

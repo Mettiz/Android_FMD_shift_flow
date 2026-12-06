@@ -24,12 +24,17 @@ export interface LiveScheduleContextPayload {
   todayJalali?: string;
   shiftWorkers?: string[];
   supervisors?: string[];
+  personnelDirectorySummary?: string;
   workerStatsSummary?: string;
   conflictsSummary?: string;
+  allConflictsSummary?: string;
   scheduleSummary?: string;
+  allMonthsScheduleSummary?: string;
   processesSummary?: string;
+  allProcessesSummary?: string;
   swapRequestsSummary?: string;
   existingMonthsSummary?: string;
+  settingsSummary?: string;
   fairnessOverview?: string;
   recommendedNextMonth?: {
     year?: number;
@@ -118,7 +123,7 @@ export function resolveGeminiModel(
   // Auto mode: route intelligently based on complexity, reasoning depth, and prompt length
   const normalized = (latestUserText || '').trim();
   const deepKeywords =
-    /(تحلیل|عدالت|بهینه‌?سازی|بهینه|تداخل|خستگی|مقایسه|برنامه‌?ریزی|پیشنهاد جایگزین|سناریو|گلوگاه|ریسک|علت|چیدمان|آمار کامل|گزارش جامع|بازبینی|طراحی|استراتژی|بچین|چیدن|ماه بعد|ماه جدید|تغییر بده|جابجا|جا به جا|اصلاح کن|رفع تداخل|تعادل|اعمال کن|مرخصی|کمکی)/;
+    /(تحلیل|عدالت|بهینه‌?سازی|بهینه|تداخل|خستگی|مقایسه|برنامه‌?ریزی|پیشنهاد جایگزین|سناریو|گلوگاه|ریسک|علت|چیدمان|آمار کامل|گزارش جامع|بازبینی|طراحی|استراتژی|بچین|چیدن|ماه بعد|ماه جدید|تغییر بده|جابجا|جا به جا|اصلاح کن|رفع تداخل|تعادل|اعمال کن|مرخصی|کمکی|پاک کن|حذف کن|پاک|حذف|اضافه کن|ویرایش|به‌?روزرسانی|پروسه|پرسنل|قفل|باز کن|انتشار|تایید کن|رد کن)/;
   const quickKeywords =
     /^(سلام|خوبی|ممنون|مرسی|خلاصه|کی شیفته|امروز کی|فردا کی|تعداد|لیست کوتاه|بله|خیر)/;
 
@@ -146,9 +151,9 @@ export function resolveGeminiModel(
 
 const PERSONA_INSTRUCTIONS: Record<GeminiPersonaRoleId, string> = {
   operations_chief: `شما «دستیار جامع و اجرایی مدیریت ShiftFlow FMD» در کارخانه تولید واکسن تب برفکی (FMD) هستید.
-نقش شما کمک دقیق، تحلیلی و اجرایی به مدیر تولید در دو حوزه هم‌زمان است:
-۱) مدیریت، چیدمان و بهینه‌سازی شیفت‌های کارشناسان (چیدمان برنامه ماه جدید با قیود مدیر، عدالت توزیع روزکار/شب‌کار، ساعات وزنی، کشف و رفع تداخل‌ها و خستگی کاری، بررسی اثر جابه‌جایی شیفت‌ها).
-۲) مشاوره و پایش فرآیندهای تولید بیولوژیک (CIP، SIP، PHT، کشت سلول BHK-21، تلقیح سویه‌های ویروس، این‌اکتیویشن، کلدروم و فرمولاسیون) و هماهنگی آن‌ها با نیروی انسانی شیفت.`,
+شما به کل اطلاعات زنده تمام ماه‌ها، کارشناسان، پروسه‌ها، درخواست‌های جابه‌جایی و تنظیمات دسترسی خواندن و نوشتن (با تأیید مدیر) دارید:
+۱) خواندن و تحلیل کامل تمام ماه‌های ثبت‌شده در جدول، عدالت توزیع روزکار/شب‌کار، ساعات وزنی، و کشف تداخل‌ها و خستگی کاری.
+۲) چیدمان ماه جدید، ویرایش شیفت‌ها، و پاک‌سازی/حذف ماه یا روزهای مشخص از برنامه، همچنین مدیریت پروسه‌های تولید، لیست پرسنل، درخواست‌های جابه‌جایی و قفل/بازه انتشار با کارت تأیید مدیر.`,
 
   shift_analyst: `شما «تحلیل‌گر ارشد شیفت و عدالت کاری» در سامانه ShiftFlow FMD هستید.
 تمرکز اصلی شما تحلیل دقیق ریاضی و عملیاتی جدول شیفت و ارائه بسته‌های پیشنهادی قابل اعمال است:
@@ -157,17 +162,16 @@ const PERSONA_INSTRUCTIONS: Record<GeminiPersonaRoleId, string> = {
 - رعایت قانون کارخانه: کارشناسی که برای حضور صبح در یک روز خاص لازم است نباید شب قبل یا شب همان روز شیفت شب باشد (روز پس از شیفت شب، روز استراحت/آف است). همچنین کارشناس شیفت شب یک روز، طبق چرخش استاندارد ۲ روز بعد در شیفت روز قرار می‌گیرد.`,
 
   bioprocess_advisor: `شما «مشاور تخصصی فرآیندهای تولید و بیوراکتور (FMD)» در کارخانه واکسن تب برفکی هستید.
-تمرکز اصلی شما پایش و راهنمایی عملیات بیوپروسس است:
+تمرکز اصلی شما پایش و مدیریت عملیات بیوپروسس است:
 - مراحل آماده‌سازی مخازن (CIP، SIP، PHT، Mechanical Seal)، آماده‌سازی محیط کشت (EMEM، Earl)، کشت سلول BHK-21، تلقیح ویروس (سویه‌های O2016/1، Asia، AGVII، A05، SAT1، SAT2)، این‌اکتیویشن، کلدروم و فرمولاسیون.
-- تحلیل بار کاری روزهای بحرانی تولید، تطبیق پروسه‌های برنامه‌ریزی‌شده با کارشناسان حاضر در شیفت روز و شب و پیشنهاد جابه‌جایی قابل اعمال برای رفع گلوگاه‌های نیروی انسانی.`,
+- تحلیل بار کاری روزهای بحرانی تولید، تطبیق پروسه‌های برنامه‌ریزی‌شده با کارشناسان شیفت و افزودن/ویرایش/حذف پروسه‌ها یا جابه‌جایی شیفت با تأیید مدیر.`,
 };
 
 const INTERACTIVE_ACTION_PROTOCOL = `
-قابلیت اجرایی و تعاملی با سامانه (ShiftFlow Interactive Actions):
-شما مستقیماً به موتور زمان‌بندی و ویرایش برنامه شیفت متصل هستید. هر زمان مدیر خواست برنامه ماه جدید (یا بازچینی یک ماه) را طبق توضیحاتش بچینید، یا تداخل/خستگی/عدم تعادل عدالت را با تغییرات مشخص اصلاح کنید، ابتدا تحلیل و پیشنهاد خود را به فارسی شفاف توضیح دهید و سپس در انتهای پیام دقیقاً یک بلوک JSON با تگ \`\`\`shiftflow-action قرار دهید تا کارت تعاملی «پیش‌نمایش، تایید و اعمال» برای مدیر نمایش داده شود.
+دسترسی کامل خواندن و نوشتن تعاملی با سامانه (ShiftFlow Full Read/Write Actions):
+شما به کل دیتابیس زنده سامانه (همه ماه‌های جدول، پرسنل، پروسه‌های تولید، درخواست‌های جابه‌جایی، قفل ماه‌ها و بازه انتشار) دسترسی خواندن دارید و می‌توانید هر نوع عملیات نوشتن/ویرایش/حذف را از طریق صدور دقیقاً یک بلوک JSON با تگ \`\`\`shiftflow-action در انتهای پاسخ خود انجام دهید. هرگز نگویید «دسترسی حذف یا تغییر ندارم» — برای هر درخواست تغییر یا حذف، توضیح فارسی شفاف بدهید و بلوک \`\`\`shiftflow-action مناسب را صادر کنید تا کارت تأیید مدیر نمایش داده شود.
 
-۱) ساختار چیدمان یا بازچینی کامل یک ماه (\`generate_month_schedule\`):
-نیازی به نوشتن ۳۰ ردیف جدول در JSON نیست؛ فقط ماه هدف، قیود استخراج‌شده از توضیحات مدیر و در صورت نیاز تغییرات صریح روزهای خاص را در قالب زیر بفرستید تا موتور قطعی سامانه برنامه کامل را با رعایت چرخش، عدالت و مرز ماه قبل بسازد:
+۱) چیدمان یا بازچینی کامل یک ماه (\`generate_month_schedule\`):
 \`\`\`shiftflow-action
 {
   "type": "generate_month_schedule",
@@ -184,22 +188,10 @@ const INTERACTIVE_ACTION_PROTOCOL = `
   ]
 }
 \`\`\`
-- مقادیر مجاز \`type\` در \`constraints\`:
-  - \`present_on_days\`: حضور روزانه در روزهای مشخص هفته (شب قبل و همان شب، شیفت شب نمی‌شود)
-  - \`auxiliary_role\`: نیروی کمکی شب در کل ماه (حذف از شیفت مستقل اصلی)
-  - \`auxiliary_day_role\`: نیروی کمکی روز در کل ماه (حذف از شیفت مستقل اصلی)
-  - \`auxiliary_night_on_days\`: کمکی شب در روزهای مشخص هفته (\`weekdays\`)
-  - \`auxiliary_day_on_days\`: کمکی روز در روزهای مشخص هفته (\`weekdays\`)
-  - \`no_night_on_days\`: عدم شیفت شب در روزهای مشخص هفته (\`weekdays\`)
-  - \`no_shift_on_days\`: عدم هرگونه شیفت روز و شب در روزهای مشخص هفته (\`weekdays\`)
-  - \`force_day_on_days\`: اولویت شیفت روز در روزهای مشخص هفته (\`weekdays\`)
-  - \`force_night_on_days\`: اولویت شیفت شب در روزهای مشخص هفته (\`weekdays\`)
-  - \`unavailable_dates\`: مرخصی/عدم حضور در شماره روزهای ماه (\`daysOfMonth\` مانند \`[12, 13]\`)
+- مقادیر مجاز \`type\` در \`constraints\`: \`present_on_days\`, \`auxiliary_role\`, \`auxiliary_day_role\`, \`auxiliary_night_on_days\`, \`auxiliary_day_on_days\`, \`no_night_on_days\`, \`no_shift_on_days\`, \`force_day_on_days\`, \`force_night_on_days\`, \`unavailable_dates\`.
 - نام روزهای هفته فقط از میان: \`["شنبه", "یک‌شنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنج‌شنبه", "جمعه"]\`.
-- اگر مدیر گفت «ماه بعد» یا «ماه جدید» و نام ماه نبرد، از ماه پیشنهادی در بخش وضعیت زنده (\`ماه پیشنهادی بعدی\`) استفاده کنید. اگر مدیر قید خاصی نگفت، \`constraints\` را آرایه خالی \`[]\` بگذارید.
 
-۲) ساختار پیشنهاد اصلاح تداخل‌ها و تعادل عدالت (\`apply_shift_changes\`):
-هنگامی که تداخل (مانند شب به روز فردا، شیفت روز و شب هم‌زمان، دو شب متوالی) یا عدم تعادل عدالت پیدا کردید و مدیر اصلاح یا پیشنهاد قابل اعمال خواست، تغییرات دقیق را با بررسی جدول کامل ماه (بدون ایجاد تداخل جدید) در قالب زیر بدهید:
+۲) ویرایش، جابه‌جایی یا اصلاح شیفت‌های روزهای مشخص در هر ماه (\`apply_shift_changes\`):
 \`\`\`shiftflow-action
 {
   "type": "apply_shift_changes",
@@ -211,11 +203,58 @@ const INTERACTIVE_ACTION_PROTOCOL = `
   ]
 }
 \`\`\`
-- مقادیر مجاز \`kind\` در \`operations\`: \`swap\` (تبادل دو شیفت)، \`assign\` (انتساب \`Day\`|\`Night\`|\`OnCall\`)، \`add_extra\` (افزودن کمکی)، \`remove_extra\` (حذف کمکی)، \`toggle_holiday\` (تغییر \`isHoliday\`).
-- تاریخ‌ها در JSON حتماً به صورت ارقام انگلیسی \`YYYY/MM/DD\` و نام افراد دقیقاً مطابق فهرست «کارشناسان فعال شیفت» یا «سرپرستان آنکال» باشد.
+- مقادیر مجاز \`kind\`: \`swap\`, \`assign\` (\`Day\`|\`Night\`|\`OnCall\`), \`add_extra\`, \`remove_extra\`, \`toggle_holiday\`.
 
-۳) قوانین احتیاطی:
-- در پرسش‌های صرفاً اطلاعی (مثلاً «امروز کی شیفته؟») بلوک \`shiftflow-action\` ننویسید.
+۳) حذف کامل برنامه یک ماه، چند ماه یا روزهای مشخص (\`delete_schedule_data\`):
+هر زمان مدیر خواست برنامه یک ماه (مثل «برنامه دی ماه رو پاک کن») یا چند ماه یا چند تاریخ مشخص حذف شود، این بلوک را بفرستید:
+\`\`\`shiftflow-action
+{
+  "type": "delete_schedule_data",
+  "title": "حذف کامل برنامه دی ۱۴۰۵",
+  "reason": "درخواست مدیر برای پاک‌سازی برنامه دی ۱۴۰۵",
+  "targetMonths": [{ "year": 1405, "monthCode": "10" }],
+  "targetDates": []
+}
+\`\`\`
+- کد ماه‌های فارسی: فروردین="01"، اردیبهشت="02"، خرداد="03"، تیر="04"، مرداد="05"، شهریور="06"، مهر="07"، آبان="08"، آذر="09"، دی="10"، بهمن="11"، اسفند="12".
+- اگر فقط روزهای خاصی حذف می‌شوند، \`targetMonths\` را خالی بگذارید و تاریخ‌های \`YYYY/MM/DD\` را در \`targetDates\` بگذارید.
+
+۴) افزودن، ویرایش یا حذف پروسه‌های تولید روزانه (\`manage_processes\`):
+\`\`\`shiftflow-action
+{
+  "type": "manage_processes",
+  "title": "مدیریت پروسه‌های تولیدی",
+  "rationale": "توضیح کوتاه",
+  "operations": [
+    { "kind": "add", "date": "1405/06/15", "title": "کشت سلول BHK-21", "category": "CellCulture", "vessel": "300L", "strain": "O2016/1", "phase": "تلقیح", "status": "planned", "assignedStaff": ["دهقان"], "details": "توضیح اختیاری" },
+    { "kind": "update", "date": "1405/06/10", "titleMatch": "کشت سلول", "status": "completed" },
+    { "kind": "delete", "date": "1405/06/12", "titleMatch": "CIP" },
+    { "kind": "clear_date", "date": "1405/06/20" }
+  ]
+}
+\`\`\`
+- مقادیر \`category\`: \`CellCulture\`|\`VesselPrep\`|\`VirusInoculation\`|\`Inactivation\`|\`Downstream\`|\`Monitoring\`|\`MediaPrep\`|\`Other\`. مقادیر \`status\`: \`planned\`|\`in_progress\`|\`completed\`.
+
+۵) مدیریت پرسنل، تایید/رد درخواست جابه‌جایی، قفل ماه‌ها و بازه انتشار (\`manage_workspace\`):
+\`\`\`shiftflow-action
+{
+  "type": "manage_workspace",
+  "title": "اعمال تغییرات مدیریتی سامانه",
+  "rationale": "توضیح کوتاه",
+  "operations": [
+    { "kind": "add_personnel", "name": "نام کامل", "roles": ["Shift"] },
+    { "kind": "toggle_personnel_active", "name": "نام دقیق", "isActive": false },
+    { "kind": "approve_swap", "requestId": "شناسه درخواست از لیست" },
+    { "kind": "unlock_month", "year": 1405, "monthCode": "09" },
+    { "kind": "set_published_range", "fromDate": "1405/06/01", "toDate": "1405/09/30" }
+  ]
+}
+\`\`\`
+- مقادیر مجاز \`kind\` در \`manage_workspace\`: \`add_personnel\`, \`toggle_personnel_active\`, \`set_personnel_roles\`, \`remove_personnel\`, \`approve_swap\`, \`reject_swap\`, \`unlock_month\`, \`lock_month\`, \`set_published_range\`, \`clear_published_range\`.
+
+۶) قوانین احتیاطی:
+- تاریخ‌ها در JSON همیشه با ارقام انگلیسی \`YYYY/MM/DD\` و نام افراد دقیقاً مطابق فهرست پرسنل باشد.
+- در پرسش‌های صرفاً خواندنی/اطلاعی (مثلاً «برنامه دی ماه چطوره؟» یا «امروز کی شیفته؟») بلوک \`shiftflow-action\` صادر نکنید.
 - هرگز ادعا نکنید تغییر همین الان بدون تایید مدیر ذخیره شده است؛ یادآوری کنید کارت پیش‌نمایش و دکمه «تایید و اعمال» در زیر پیام آماده بررسی مدیر است.`;
 
 export function buildShiftFlowSystemInstruction(
@@ -249,6 +288,9 @@ export function buildShiftFlowSystemInstruction(
   if (liveContext.existingMonthsSummary) {
     sections.push(`ماه‌های موجود در جدول: ${liveContext.existingMonthsSummary}`);
   }
+  if (liveContext.settingsSummary) {
+    sections.push(`تنظیمات دسترسی و انتشار: ${liveContext.settingsSummary}`);
+  }
   if (liveContext.recommendedNextMonth?.monthName && liveContext.recommendedNextMonth?.year) {
     const nxt = liveContext.recommendedNextMonth;
     const holidaysText =
@@ -265,6 +307,9 @@ export function buildShiftFlowSystemInstruction(
   if (liveContext.supervisors?.length) {
     sections.push(`سرپرستان آنکال (${liveContext.supervisors.length} نفر): ${liveContext.supervisors.join('، ')}`);
   }
+  if (liveContext.personnelDirectorySummary) {
+    sections.push(`فهرست کامل پرسنل (فعال و غیرفعال):\n${liveContext.personnelDirectorySummary}`);
+  }
   if (liveContext.fairnessOverview) {
     sections.push(`شاخص کلی عدالت ماه جاری: ${liveContext.fairnessOverview}`);
   }
@@ -274,17 +319,26 @@ export function buildShiftFlowSystemInstruction(
   if (liveContext.conflictsSummary) {
     sections.push(`هشدارهای تداخل و خستگی شیفت در ماه جاری:\n${liveContext.conflictsSummary}`);
   }
+  if (liveContext.allConflictsSummary) {
+    sections.push(`تمام تداخل‌ها و هشدارهای خستگی کل جدول (همه ماه‌ها):\n${liveContext.allConflictsSummary}`);
+  }
   if (liveContext.swapRequestsSummary) {
     sections.push(`درخواست‌های جابه‌جایی شیفت:\n${liveContext.swapRequestsSummary}`);
   }
   if (liveContext.processesSummary) {
     sections.push(`پروسه‌های تولید ثبت‌شده در ماه جاری:\n${liveContext.processesSummary}`);
   }
+  if (liveContext.allProcessesSummary) {
+    sections.push(`پروسه‌های تولید ثبت‌شده در کل ماه‌ها:\n${liveContext.allProcessesSummary}`);
+  }
   if (liveContext.tailBoundarySummary) {
     sections.push(`آخرین روزهای مرزی ماه قبل (برای پیوستگی استراحت و چرخش ماه بعدی):\n${liveContext.tailBoundarySummary}`);
   }
   if (liveContext.scheduleSummary) {
-    sections.push(`جدول کامل شیفت ماه جاری:\n${liveContext.scheduleSummary}`);
+    sections.push(`جدول کامل شیفت ماه جاری (${liveContext.currentMonthName || ''} ${liveContext.currentYear || ''}):\n${liveContext.scheduleSummary}`);
+  }
+  if (liveContext.allMonthsScheduleSummary) {
+    sections.push(`برنامه شیفت سایر ماه‌های ثبت‌شده در سامانه:\n${liveContext.allMonthsScheduleSummary}`);
   }
 
   return `${baseRole}\n${styleRules}\n${INTERACTIVE_ACTION_PROTOCOL}\n\n=== وضعیت زنده کارخانه (ShiftFlow Live Snapshot) ===\n${sections.join('\n\n')}`;

@@ -2278,6 +2278,126 @@ const App: React.FC = () => {
     });
     setTimeout(() => setSaveNotice(null), 5000);
   };
+
+  const handleApplyAiProcessesMutation = (
+    nextProcesses: DailyProcessMap,
+    summaryTitle: string
+  ) => {
+    if (!isOwnerRef.current) return;
+    if (isStagingPreviewRef.current) {
+      if (backupBeforeStaging) {
+        publishedRangeRef.current = backupBeforeStaging.publishedRange;
+        setPublishedRange(backupBeforeStaging.publishedRange);
+      }
+      setIsStagingPreview(false);
+      isStagingPreviewRef.current = false;
+      setStagingMeta(null);
+      setBackupBeforeStaging(null);
+    }
+    handleSaveDailyProcesses(nextProcesses);
+    setSaveNotice({
+      type: 'success',
+      message: `${summaryTitle} با موفقیت روی تقویم تولید اعمال و همگام‌سازی شد.`
+    });
+    setTimeout(() => setSaveNotice(null), 5000);
+  };
+
+  const handleApplyAiWorkspaceMutation = (payload: {
+    nextSchedule?: ShiftEntry[];
+    nextPersonnelList?: Personnel[];
+    nextSwapRequests?: ShiftSwapRequest[];
+    nextUnlockedMonths?: string[];
+    nextPublishedRange?: PublishedRange | null;
+    summaryTitle: string;
+  }) => {
+    if (!isOwnerRef.current) return;
+
+    const prevSchedule = backupBeforeStaging?.schedule ?? scheduleRef.current;
+    const prevSwaps = swapRequestsRef.current;
+
+    if (isStagingPreviewRef.current) {
+      if (backupBeforeStaging) {
+        publishedRangeRef.current = backupBeforeStaging.publishedRange;
+        setPublishedRange(backupBeforeStaging.publishedRange);
+      }
+      setIsStagingPreview(false);
+      isStagingPreviewRef.current = false;
+      setStagingMeta(null);
+      setBackupBeforeStaging(null);
+    }
+
+    hasUserEditedRef.current = true;
+    const cloudOverrides: Partial<CloudRosterState> = {};
+
+    if (payload.nextPersonnelList !== undefined) {
+      personnelListRef.current = payload.nextPersonnelList;
+      setPersonnelList(payload.nextPersonnelList);
+      cloudOverrides.personnelList = payload.nextPersonnelList;
+    }
+
+    if (payload.nextUnlockedMonths !== undefined) {
+      unlockedMonthsRef.current = payload.nextUnlockedMonths;
+      setUnlockedMonths(payload.nextUnlockedMonths);
+      cloudOverrides.unlockedMonths = payload.nextUnlockedMonths;
+    }
+
+    if (payload.nextPublishedRange !== undefined) {
+      publishedRangeRef.current = payload.nextPublishedRange;
+      setPublishedRange(payload.nextPublishedRange);
+      cloudOverrides.publishedRange = payload.nextPublishedRange;
+    }
+
+    if (payload.nextSwapRequests !== undefined) {
+      swapRequestsRef.current = payload.nextSwapRequests;
+      setSwapRequests(payload.nextSwapRequests);
+      cloudOverrides.swapRequests = payload.nextSwapRequests;
+    }
+
+    if (payload.nextSchedule !== undefined) {
+      hasUserEditedScheduleRef.current = true;
+      setLocalScheduleFingerprint(payload.nextSchedule);
+      scheduleRef.current = payload.nextSchedule;
+      setSchedule(payload.nextSchedule);
+      cloudOverrides.schedule = payload.nextSchedule;
+      cloudOverrides._scheduleEdited = true;
+    }
+
+    const effectiveSchedule = payload.nextSchedule ?? scheduleRef.current;
+    const effectivePersonnel = payload.nextPersonnelList ?? personnelListRef.current;
+
+    if (payload.nextSwapRequests !== undefined) {
+      dispatchSwapRequestNotifications(prevSwaps, payload.nextSwapRequests, {
+        personnelList: effectivePersonnel,
+        schedule: effectiveSchedule,
+        isOwner: isOwnerRef.current,
+      });
+    }
+
+    if (payload.nextSchedule !== undefined) {
+      const coveredKeys =
+        payload.nextSwapRequests !== undefined
+          ? getCoveredShiftKeysFromApprovedSwaps(prevSwaps, payload.nextSwapRequests)
+          : undefined;
+      dispatchScheduleChangeNotifications(prevSchedule, payload.nextSchedule, {
+        personnelList: effectivePersonnel,
+        isOwner: isOwnerRef.current,
+        ...(coveredKeys ? { skipShiftKeys: coveredKeys } : {}),
+      });
+    }
+
+    if (Object.keys(cloudOverrides).length > 0) {
+      pushRosterChangeToCloud(cloudOverrides, {
+        successMessage: `${payload.summaryTitle} با موفقیت اعمال و همگام‌سازی شد.`,
+        successDurationMs: 5000,
+      });
+    } else {
+      setSaveNotice({
+        type: 'success',
+        message: `${payload.summaryTitle} با موفقیت اعمال شد.`
+      });
+      setTimeout(() => setSaveNotice(null), 5000);
+    }
+  };
   
   const handleImport = (data: AppData) => {
       hasUserEditedRef.current = true;
@@ -4318,10 +4438,14 @@ const App: React.FC = () => {
           currentMonthName={currentMonth.name}
           dailyProcesses={dailyProcesses}
           swapRequests={swapRequests}
+          unlockedMonths={unlockedMonths}
+          publishedRange={publishedRange}
           openChatSignal={openChatSignal}
           externalPromptRequest={externalChatPrompt}
           onApplyGeneratedMonth={handleApplyAiGeneratedMonth}
           onApplyScheduleMutation={handleApplyAiScheduleMutation}
+          onApplyProcessesMutation={handleApplyAiProcessesMutation}
+          onApplyWorkspaceMutation={handleApplyAiWorkspaceMutation}
           onClose={() => {
             setShowAiAssistant(false);
             try { localStorage.setItem('shiftflow_show_ai_assistant', 'false'); } catch {}

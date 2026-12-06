@@ -1,6 +1,16 @@
-import { Personnel, ShiftEntry } from '../types';
+import {
+  DailyProcessMap,
+  DailyProcessTask,
+  Personnel,
+  ProcessCategory,
+  PublishedRange,
+  Role,
+  ShiftEntry,
+  ShiftSwapRequest,
+} from '../types';
 import { computeFairnessReport, formatDecimalPersian } from './fairnessAnalytics';
 import { getNextJalaliDate, toEnglishDigits, toPersianDigits } from './persianDate';
+import { getNextPersonnelColor } from './personnelColors';
 import {
   buildConstraintDescription,
   ConstraintType,
@@ -19,6 +29,7 @@ import {
   ShiftConflict,
 } from './shiftConflicts';
 import {
+  applySwapRequestToSchedule,
   detectNewConflictsFromChange,
   ShiftConflictIssue,
 } from './shiftConflictGuard';
@@ -70,7 +81,114 @@ export interface GeminiApplyChangesAction {
   operations: GeminiShiftOperation[];
 }
 
-export type ParsedShiftFlowAction = GeminiGenerateMonthAction | GeminiApplyChangesAction;
+export interface GeminiDeleteMonthTarget {
+  year?: number | string;
+  monthCode?: string;
+  monthName?: string;
+}
+
+export interface GeminiDeleteScheduleAction {
+  type: 'delete_schedule_data';
+  title?: string;
+  reason?: string;
+  targetYear?: number | string;
+  targetMonthCode?: string;
+  targetMonthName?: string;
+  targetMonths?: GeminiDeleteMonthTarget[];
+  targetDates?: string[];
+}
+
+export interface GeminiProcessOperation {
+  kind: 'add' | 'update' | 'delete' | 'clear_date';
+  date: string;
+  taskId?: string;
+  titleMatch?: string;
+  title?: string;
+  category?: ProcessCategory;
+  vessel?: string;
+  strain?: string;
+  medium?: string;
+  phase?: string;
+  details?: string;
+  assignedStaff?: string[];
+  status?: 'planned' | 'in_progress' | 'completed';
+}
+
+export interface GeminiManageProcessesAction {
+  type: 'manage_processes';
+  title?: string;
+  rationale?: string;
+  operations: GeminiProcessOperation[];
+}
+
+export type GeminiWorkspaceOperation =
+  | {
+      kind: 'add_personnel';
+      name: string;
+      roles?: Role[];
+      isActive?: boolean;
+    }
+  | {
+      kind: 'toggle_personnel_active';
+      name: string;
+      isActive?: boolean;
+    }
+  | {
+      kind: 'set_personnel_roles';
+      name: string;
+      roles: Role[];
+    }
+  | {
+      kind: 'remove_personnel';
+      name: string;
+    }
+  | {
+      kind: 'approve_swap';
+      requestId?: string;
+      requesterName?: string;
+      sourceDate?: string;
+    }
+  | {
+      kind: 'reject_swap';
+      requestId?: string;
+      requesterName?: string;
+      sourceDate?: string;
+      note?: string;
+    }
+  | {
+      kind: 'unlock_month';
+      year?: number | string;
+      monthCode?: string;
+      monthName?: string;
+    }
+  | {
+      kind: 'lock_month';
+      year?: number | string;
+      monthCode?: string;
+      monthName?: string;
+    }
+  | {
+      kind: 'set_published_range';
+      fromDate: string;
+      toDate: string;
+    }
+  | {
+      kind: 'clear_published_range';
+    };
+
+export interface GeminiManageWorkspaceAction {
+  type: 'manage_workspace';
+  title?: string;
+  rationale?: string;
+  operations: GeminiWorkspaceOperation[];
+}
+
+export type ParsedShiftFlowAction =
+  | GeminiGenerateMonthAction
+  | GeminiApplyChangesAction
+  | GeminiDeleteScheduleAction
+  | GeminiManageProcessesAction
+  | GeminiManageWorkspaceAction;
 
 export type MessageSegment =
   | { kind: 'prose'; text: string }
@@ -122,6 +240,41 @@ export interface SimulatedApplyChangesResult {
   gapAfter: number;
   newConflictsIntroduced: ShiftConflictIssue[];
   remainingConflicts: ShiftConflict[];
+}
+
+export interface SimulatedDeleteScheduleResult {
+  action: GeminiDeleteScheduleAction;
+  remainingSchedule: ShiftEntry[];
+  removedEntries: ShiftEntry[];
+  removedCount: number;
+  affectedMonthLabels: string[];
+  removedDateSamples: string[];
+  warnings: string[];
+}
+
+export interface SimulatedManageProcessesResult {
+  action: GeminiManageProcessesAction;
+  nextDailyProcesses: DailyProcessMap;
+  appliedCount: number;
+  appliedDescriptions: string[];
+  warnings: string[];
+}
+
+export interface SimulatedManageWorkspaceResult {
+  action: GeminiManageWorkspaceAction;
+  nextSchedule: ShiftEntry[];
+  nextPersonnelList: Personnel[];
+  nextSwapRequests: ShiftSwapRequest[];
+  nextUnlockedMonths: string[];
+  nextPublishedRange: PublishedRange | null;
+  changedSchedule: boolean;
+  changedPersonnel: boolean;
+  changedSwaps: boolean;
+  changedUnlockedMonths: boolean;
+  changedPublishedRange: boolean;
+  appliedCount: number;
+  appliedDescriptions: string[];
+  warnings: string[];
 }
 
 const VALID_CONSTRAINT_TYPES = new Set<ConstraintType>([
@@ -289,7 +442,11 @@ export function parseShiftFlowActions(markdownText: string): ParsedMessageResult
       if (
         parsed &&
         typeof parsed === 'object' &&
-        (parsed.type === 'generate_month_schedule' || parsed.type === 'apply_shift_changes')
+        (parsed.type === 'generate_month_schedule' ||
+          parsed.type === 'apply_shift_changes' ||
+          parsed.type === 'delete_schedule_data' ||
+          parsed.type === 'manage_processes' ||
+          parsed.type === 'manage_workspace')
       ) {
         flushProse();
         segments.push({
@@ -834,4 +991,524 @@ export function formatScoreDeltaFa(before: number, after: number, unit: string =
   if (diff === 0) return 'بدون تغییر';
   const prefix = diff > 0 ? '+' : '−';
   return `${prefix}${formatDecimalPersian(Math.abs(diff))}${unit ? ` ${unit}` : ''}`;
+}
+
+/**
+ * Simulates deleting an entire month (or multiple months / specific dates) from the schedule.
+ */
+export function simulateDeleteScheduleAction(
+  action: GeminiDeleteScheduleAction,
+  fullSchedule: ShiftEntry[],
+  activeYear: number,
+  activeMonthCode: string
+): SimulatedDeleteScheduleResult {
+  const warnings: string[] = [];
+  const monthPrefixes = new Set<string>();
+  const affectedMonthLabels: string[] = [];
+
+  const addMonthTarget = (rawYear: unknown, rawMonth: unknown) => {
+    const mCode = normalizeTargetMonthCode(rawMonth, '');
+    if (!mCode) return;
+    // If year not specified explicitly, check which year actually holds this month in schedule
+    let resolvedYear = normalizeTargetYear(rawYear, 0);
+    if (!resolvedYear) {
+      const matchingYears = Array.from(
+        new Set(
+          fullSchedule
+            .map((e) => normalizeJalaliDateKey(e.date))
+            .filter((d) => d.split('/')[1] === mCode)
+            .map((d) => parseInt(d.split('/')[0], 10))
+            .filter((y) => Number.isFinite(y))
+        )
+      ).sort((a, b) => b - a);
+      resolvedYear = matchingYears[0] || activeYear;
+    }
+    const prefix = `${resolvedYear}/${mCode}`;
+    if (!monthPrefixes.has(prefix)) {
+      monthPrefixes.add(prefix);
+      affectedMonthLabels.push(getMonthLabelFa(resolvedYear, mCode));
+    }
+  };
+
+  if (Array.isArray(action.targetMonths)) {
+    for (const tm of action.targetMonths) {
+      if (!tm || typeof tm !== 'object') continue;
+      addMonthTarget(tm.year, tm.monthCode ?? tm.monthName);
+    }
+  }
+  if (action.targetMonthCode || action.targetMonthName) {
+    addMonthTarget(action.targetYear, action.targetMonthCode ?? action.targetMonthName);
+  }
+
+  const exactDates = new Set<string>();
+  if (Array.isArray(action.targetDates)) {
+    for (const rawD of action.targetDates) {
+      const resolved = resolveScheduleDateInput(rawD, activeYear, activeMonthCode);
+      if (resolved) {
+        exactDates.add(normalizeJalaliDateKey(resolved));
+      } else {
+        warnings.push(`تاریخ «${String(rawD || '')}» قابل شناسایی نبود.`);
+      }
+    }
+  }
+
+  const removedEntries: ShiftEntry[] = [];
+  const remainingSchedule: ShiftEntry[] = [];
+
+  for (const entry of fullSchedule) {
+    const key = normalizeJalaliDateKey(entry.date);
+    const ym = key.slice(0, 7);
+    if (monthPrefixes.has(ym) || exactDates.has(key)) {
+      removedEntries.push(entry);
+    } else {
+      remainingSchedule.push(entry);
+    }
+  }
+
+  if (monthPrefixes.size === 0 && exactDates.size === 0) {
+    warnings.push('هیچ ماه یا تاریخ معتبری برای حذف مشخص نشده است.');
+  } else if (removedEntries.length === 0) {
+    warnings.push('در محدوده انتخاب‌شده هیچ شیفتی در جدول فعلی وجود ندارد.');
+  }
+
+  const removedDateSamples = removedEntries.slice(0, 6).map((e) => `${toPersianDigits(e.date)} (${e.dayName})`);
+
+  return {
+    action,
+    remainingSchedule,
+    removedEntries,
+    removedCount: removedEntries.length,
+    affectedMonthLabels:
+      affectedMonthLabels.length > 0
+        ? affectedMonthLabels
+        : Array.from(exactDates).map((d) => toPersianDigits(d)),
+    removedDateSamples,
+    warnings,
+  };
+}
+
+const VALID_PROCESS_CATEGORIES = new Set<ProcessCategory>([
+  'CellCulture',
+  'VesselPrep',
+  'VirusInoculation',
+  'Inactivation',
+  'Downstream',
+  'Monitoring',
+  'MediaPrep',
+  'Other',
+]);
+
+/**
+ * Simulates CRUD operations on daily bioprocess tasks (`DailyProcessMap`).
+ */
+export function simulateManageProcessesAction(
+  action: GeminiManageProcessesAction,
+  dailyProcesses: DailyProcessMap,
+  personnelList: Personnel[],
+  activeYear: number,
+  activeMonthCode: string
+): SimulatedManageProcessesResult {
+  const cloned: DailyProcessMap = {};
+  for (const [k, list] of Object.entries(dailyProcesses || {})) {
+    if (Array.isArray(list)) {
+      cloned[k] = list.map((item) => ({
+        ...item,
+        assignedStaff: item.assignedStaff ? [...item.assignedStaff] : undefined,
+      }));
+    }
+  }
+
+  const appliedDescriptions: string[] = [];
+  const warnings: string[] = [];
+  const ops = Array.isArray(action.operations) ? action.operations : [];
+
+  for (const op of ops) {
+    if (!op || typeof op !== 'object') continue;
+    const dateKey = resolveScheduleDateInput(op.date, activeYear, activeMonthCode);
+    if (!dateKey) {
+      warnings.push('یک عملیات پروسه بدون تاریخ معتبر نادیده گرفته شد.');
+      continue;
+    }
+
+    if (op.kind === 'clear_date') {
+      const existingCount = (cloned[dateKey] || []).length;
+      if (existingCount === 0) {
+        warnings.push(`در تاریخ ${toPersianDigits(dateKey)} پروسه‌ای ثبت نشده است.`);
+        continue;
+      }
+      delete cloned[dateKey];
+      appliedDescriptions.push(
+        `حذف تمام ${toPersianDigits(String(existingCount))} پروسه تاریخ ${toPersianDigits(dateKey)}`
+      );
+      continue;
+    }
+
+    if (op.kind === 'add') {
+      const title = String(op.title || '').trim();
+      if (!title) {
+        warnings.push(`عنوان پروسه جدید در تاریخ ${toPersianDigits(dateKey)} خالی است.`);
+        continue;
+      }
+      const cat: ProcessCategory = VALID_PROCESS_CATEGORIES.has(op.category as ProcessCategory)
+        ? (op.category as ProcessCategory)
+        : 'Other';
+      const staff = Array.isArray(op.assignedStaff)
+        ? op.assignedStaff
+            .map((s) => resolveAnyStaff(s, personnelList) || String(s || '').trim())
+            .filter(Boolean)
+        : undefined;
+      const newTask: DailyProcessTask = {
+        id: `proc-ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title,
+        category: cat,
+        ...(op.vessel ? { vessel: String(op.vessel).trim() } : {}),
+        ...(op.strain ? { strain: String(op.strain).trim() } : {}),
+        ...(op.medium ? { medium: String(op.medium).trim() } : {}),
+        ...(op.phase ? { phase: String(op.phase).trim() } : {}),
+        ...(op.details ? { details: String(op.details).trim() } : {}),
+        ...(staff && staff.length > 0 ? { assignedStaff: staff } : {}),
+        status: op.status === 'in_progress' || op.status === 'completed' ? op.status : 'planned',
+      };
+      cloned[dateKey] = [...(cloned[dateKey] || []), newTask];
+      appliedDescriptions.push(`افزودن پروسه «${title}» در تاریخ ${toPersianDigits(dateKey)}`);
+      continue;
+    }
+
+    const list = cloned[dateKey] || [];
+    if (list.length === 0) {
+      warnings.push(`در تاریخ ${toPersianDigits(dateKey)} پروسه‌ای یافت نشد.`);
+      continue;
+    }
+
+    const matchIdx = list.findIndex((t) => {
+      if (op.taskId && t.id === op.taskId) return true;
+      if (op.titleMatch && t.title.includes(op.titleMatch.trim())) return true;
+      return !op.taskId && !op.titleMatch && list.length === 1;
+    });
+
+    if (matchIdx === -1) {
+      warnings.push(
+        `پروسه «${op.titleMatch || op.taskId || ''}» در تاریخ ${toPersianDigits(dateKey)} پیدا نشد.`
+      );
+      continue;
+    }
+
+    const targetTask = list[matchIdx];
+
+    if (op.kind === 'delete') {
+      const nextList = list.filter((_, i) => i !== matchIdx);
+      if (nextList.length === 0) {
+        delete cloned[dateKey];
+      } else {
+        cloned[dateKey] = nextList;
+      }
+      appliedDescriptions.push(
+        `حذف پروسه «${targetTask.title}» از تاریخ ${toPersianDigits(dateKey)}`
+      );
+      continue;
+    }
+
+    if (op.kind === 'update') {
+      const updatedTask: DailyProcessTask = {
+        ...targetTask,
+        ...(op.title ? { title: String(op.title).trim() } : {}),
+        ...(op.category && VALID_PROCESS_CATEGORIES.has(op.category) ? { category: op.category } : {}),
+        ...(op.vessel !== undefined ? { vessel: String(op.vessel).trim() } : {}),
+        ...(op.strain !== undefined ? { strain: String(op.strain).trim() } : {}),
+        ...(op.medium !== undefined ? { medium: String(op.medium).trim() } : {}),
+        ...(op.phase !== undefined ? { phase: String(op.phase).trim() } : {}),
+        ...(op.details !== undefined ? { details: String(op.details).trim() } : {}),
+        ...(op.status ? { status: op.status } : {}),
+        ...(Array.isArray(op.assignedStaff)
+          ? {
+              assignedStaff: op.assignedStaff
+                .map((s) => resolveAnyStaff(s, personnelList) || String(s || '').trim())
+                .filter(Boolean),
+            }
+          : {}),
+      };
+      cloned[dateKey] = list.map((t, i) => (i === matchIdx ? updatedTask : t));
+      appliedDescriptions.push(
+        `به‌روزرسانی پروسه «${updatedTask.title}» در تاریخ ${toPersianDigits(dateKey)}`
+      );
+    }
+  }
+
+  return {
+    action,
+    nextDailyProcesses: cloned,
+    appliedCount: appliedDescriptions.length,
+    appliedDescriptions,
+    warnings,
+  };
+}
+
+/**
+ * Simulates workspace management actions (personnel CRUD, swap request review, month lock/unlock, published range).
+ */
+export function simulateManageWorkspaceAction(
+  action: GeminiManageWorkspaceAction,
+  params: {
+    schedule: ShiftEntry[];
+    personnelList: Personnel[];
+    swapRequests: ShiftSwapRequest[];
+    unlockedMonths: string[];
+    publishedRange: PublishedRange | null;
+    activeYear: number;
+    activeMonthCode: string;
+  }
+): SimulatedManageWorkspaceResult {
+  let nextSchedule: ShiftEntry[] = params.schedule.map((e) => ({
+    ...e,
+    extraDayPersons: e.extraDayPersons ? [...e.extraDayPersons] : undefined,
+    extraNightPersons: e.extraNightPersons ? [...e.extraNightPersons] : undefined,
+  }));
+  let nextPersonnelList: Personnel[] = params.personnelList.map((p) => ({
+    ...p,
+    roles: [...p.roles],
+  }));
+  let nextSwapRequests: ShiftSwapRequest[] = params.swapRequests.map((s) => ({ ...s }));
+  let nextUnlockedMonths = [...params.unlockedMonths];
+  let nextPublishedRange: PublishedRange | null = params.publishedRange
+    ? {
+        ...params.publishedRange,
+        from: { ...params.publishedRange.from },
+        to: { ...params.publishedRange.to },
+      }
+    : null;
+
+  let changedSchedule = false;
+  let changedPersonnel = false;
+  let changedSwaps = false;
+  let changedUnlockedMonths = false;
+  let changedPublishedRange = false;
+
+  const appliedDescriptions: string[] = [];
+  const warnings: string[] = [];
+  const ops = Array.isArray(action.operations) ? action.operations : [];
+
+  for (const op of ops) {
+    if (!op || typeof op !== 'object') continue;
+
+    if (op.kind === 'add_personnel') {
+      const cleanName = String(op.name || '').trim();
+      if (!cleanName) {
+        warnings.push('نام کارشناس جدید خالی است.');
+        continue;
+      }
+      if (nextPersonnelList.some((p) => p.name.trim() === cleanName)) {
+        warnings.push(`کارشناس «${cleanName}» قبلاً در لیست ثبت شده است.`);
+        continue;
+      }
+      const roles: Role[] =
+        Array.isArray(op.roles) && op.roles.length > 0
+          ? op.roles.filter((r): r is Role => r === 'Shift' || r === 'Supervisor')
+          : ['Shift'];
+      const finalRoles: Role[] = roles.length > 0 ? roles : ['Shift'];
+      const color = getNextPersonnelColor(nextPersonnelList);
+      nextPersonnelList.push({
+        name: cleanName,
+        roles: finalRoles,
+        isActive: op.isActive !== undefined ? Boolean(op.isActive) : true,
+        color,
+      });
+      changedPersonnel = true;
+      appliedDescriptions.push(`افزودن «${cleanName}» به لیست پرسنل`);
+      continue;
+    }
+
+    if (op.kind === 'toggle_personnel_active') {
+      const resolved = resolveAnyStaff(op.name, nextPersonnelList);
+      if (!resolved) {
+        warnings.push(`کارشناس «${op.name || ''}» پیدا نشد.`);
+        continue;
+      }
+      const target = nextPersonnelList.find((p) => p.name === resolved)!;
+      const nextActive = typeof op.isActive === 'boolean' ? op.isActive : !target.isActive;
+      target.isActive = nextActive;
+      changedPersonnel = true;
+      appliedDescriptions.push(
+        `${nextActive ? 'فعال‌سازی' : 'غیرفعال‌سازی'} وضعیت «${resolved}»`
+      );
+      continue;
+    }
+
+    if (op.kind === 'set_personnel_roles') {
+      const resolved = resolveAnyStaff(op.name, nextPersonnelList);
+      if (!resolved) {
+        warnings.push(`کارشناس «${op.name || ''}» پیدا نشد.`);
+        continue;
+      }
+      const validRoles = (op.roles || []).filter(
+        (r): r is Role => r === 'Shift' || r === 'Supervisor'
+      );
+      if (validRoles.length === 0) {
+        warnings.push(`نقش معتبری برای «${resolved}» ارسال نشده است.`);
+        continue;
+      }
+      const target = nextPersonnelList.find((p) => p.name === resolved)!;
+      target.roles = Array.from(new Set(validRoles));
+      changedPersonnel = true;
+      appliedDescriptions.push(`تغییر نقش «${resolved}»`);
+      continue;
+    }
+
+    if (op.kind === 'remove_personnel') {
+      const resolved = resolveAnyStaff(op.name, nextPersonnelList);
+      if (!resolved) {
+        warnings.push(`کارشناس «${op.name || ''}» پیدا نشد.`);
+        continue;
+      }
+      nextPersonnelList = nextPersonnelList.filter((p) => p.name !== resolved);
+      changedPersonnel = true;
+      const remainingSups = nextPersonnelList
+        .filter((p) => p.isActive && p.roles.includes('Supervisor'))
+        .map((p) => p.name);
+      const remainingShift = nextPersonnelList
+        .filter((p) => p.isActive && p.roles.includes('Shift'))
+        .map((p) => p.name);
+      nextSchedule = nextSchedule.map((entry) => {
+        const item = { ...entry };
+        if (item.onCallPerson === resolved) {
+          item.onCallPerson = remainingSups[0] || 'نامشخص';
+          changedSchedule = true;
+        }
+        if (item.dayShiftPerson === resolved) {
+          item.dayShiftPerson = remainingShift[0] || 'نامشخص';
+          changedSchedule = true;
+        }
+        if (item.nightShiftPerson === resolved) {
+          item.nightShiftPerson = remainingShift[0] || 'نامشخص';
+          changedSchedule = true;
+        }
+        if (item.extraDayPersons?.includes(resolved)) {
+          item.extraDayPersons = item.extraDayPersons.filter((p) => p !== resolved);
+          changedSchedule = true;
+        }
+        if (item.extraNightPersons?.includes(resolved)) {
+          item.extraNightPersons = item.extraNightPersons.filter((p) => p !== resolved);
+          changedSchedule = true;
+        }
+        return item;
+      });
+      appliedDescriptions.push(`حذف «${resolved}» از لیست پرسنل`);
+      continue;
+    }
+
+    if (op.kind === 'approve_swap' || op.kind === 'reject_swap') {
+      const reqIdx = nextSwapRequests.findIndex((r) => {
+        if (op.requestId && r.id === op.requestId) return true;
+        if (op.requesterName && r.status === 'pending' && r.requesterName.includes(op.requesterName)) {
+          if (op.sourceDate) {
+            const k = resolveScheduleDateInput(op.sourceDate, params.activeYear, params.activeMonthCode);
+            return k ? normalizeJalaliDateKey(r.sourceDate) === k : true;
+          }
+          return true;
+        }
+        return false;
+      });
+      if (reqIdx === -1) {
+        warnings.push('درخواست جابه‌جایی مورد نظر یافت نشد.');
+        continue;
+      }
+      const req = nextSwapRequests[reqIdx];
+      if (op.kind === 'approve_swap') {
+        const res = applySwapRequestToSchedule(nextSchedule, req);
+        if (!res.applied) {
+          warnings.push(res.error || 'اجرای جابه‌جایی در جدول ناموفق بود.');
+          continue;
+        }
+        nextSchedule = res.nextSchedule;
+        nextSwapRequests[reqIdx] = {
+          ...req,
+          status: 'approved',
+          reviewedAt: new Date().toISOString(),
+          reviewedBy: 'مدیر (با دستیار هوشمند)',
+        };
+        changedSchedule = true;
+        changedSwaps = true;
+        appliedDescriptions.push(
+          `تأیید و اعمال جابه‌جایی ${req.requesterName} (${toPersianDigits(req.sourceDate)})`
+        );
+      } else {
+        nextSwapRequests[reqIdx] = {
+          ...req,
+          status: 'rejected',
+          reviewedAt: new Date().toISOString(),
+          reviewedBy: 'مدیر (با دستیار هوشمند)',
+          ...(op.note ? { reviewNote: op.note } : {}),
+        };
+        changedSwaps = true;
+        appliedDescriptions.push(
+          `رد درخواست جابه‌جایی ${req.requesterName} (${toPersianDigits(req.sourceDate)})`
+        );
+      }
+      continue;
+    }
+
+    if (op.kind === 'unlock_month' || op.kind === 'lock_month') {
+      const y = normalizeTargetYear(op.year, params.activeYear);
+      const m = normalizeTargetMonthCode(op.monthCode ?? op.monthName, params.activeMonthCode);
+      const key = `${y}-${m}`;
+      const label = getMonthLabelFa(y, m);
+      if (op.kind === 'unlock_month') {
+        if (!nextUnlockedMonths.includes(key)) {
+          nextUnlockedMonths.push(key);
+          changedUnlockedMonths = true;
+        }
+        appliedDescriptions.push(`باز کردن قفل ویرایش ${label}`);
+      } else {
+        if (nextUnlockedMonths.includes(key)) {
+          nextUnlockedMonths = nextUnlockedMonths.filter((x) => x !== key);
+          changedUnlockedMonths = true;
+        }
+        appliedDescriptions.push(`قفل کردن برنامه ${label}`);
+      }
+      continue;
+    }
+
+    if (op.kind === 'set_published_range') {
+      const fromKey = resolveScheduleDateInput(op.fromDate, params.activeYear, params.activeMonthCode);
+      const toKey = resolveScheduleDateInput(op.toDate, params.activeYear, params.activeMonthCode);
+      if (!fromKey || !toKey) {
+        warnings.push('بازه تاریخ انتشار معتبر نیست.');
+        continue;
+      }
+      const [fy, fm, fd] = fromKey.split('/');
+      const [ty, tm, td] = toKey.split('/');
+      nextPublishedRange = {
+        isActive: true,
+        from: { year: fy, month: fm, day: fd },
+        to: { year: ty, month: tm, day: td },
+      };
+      changedPublishedRange = true;
+      appliedDescriptions.push(
+        `تنظیم بازه انتشار از ${toPersianDigits(fromKey)} تا ${toPersianDigits(toKey)}`
+      );
+      continue;
+    }
+
+    if (op.kind === 'clear_published_range') {
+      nextPublishedRange = null;
+      changedPublishedRange = true;
+      appliedDescriptions.push('غیرفعال‌سازی محدودیت بازه انتشار عمومی');
+    }
+  }
+
+  return {
+    action,
+    nextSchedule,
+    nextPersonnelList,
+    nextSwapRequests,
+    nextUnlockedMonths,
+    nextPublishedRange,
+    changedSchedule,
+    changedPersonnel,
+    changedSwaps,
+    changedUnlockedMonths,
+    changedPublishedRange,
+    appliedCount: appliedDescriptions.length,
+    appliedDescriptions,
+    warnings,
+  };
 }

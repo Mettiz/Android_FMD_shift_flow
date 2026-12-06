@@ -12,20 +12,29 @@ import {
   Copy,
   Database,
   Eye,
+  FlaskConical,
   Maximize2,
   Minimize2,
   Pencil,
   RefreshCw,
   RotateCcw,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Square,
+  Trash2,
   Undo2,
   User,
   Wand2,
   X,
 } from 'lucide-react';
-import { DailyProcessMap, Personnel, ShiftEntry, ShiftSwapRequest } from '../types';
+import {
+  DailyProcessMap,
+  Personnel,
+  PublishedRange,
+  ShiftEntry,
+  ShiftSwapRequest,
+} from '../types';
 import {
   DEFAULT_VERCEL_SYNC_URL,
   getCustomServerUrl,
@@ -36,10 +45,16 @@ import { buildLiveScheduleContext } from '../utils/geminiLiveContext';
 import {
   formatScoreDeltaFa,
   GeminiApplyChangesAction,
+  GeminiDeleteScheduleAction,
   GeminiGenerateMonthAction,
+  GeminiManageProcessesAction,
+  GeminiManageWorkspaceAction,
   parseShiftFlowActions,
   simulateApplyShiftChangesAction,
+  simulateDeleteScheduleAction,
   simulateGenerateMonthAction,
+  simulateManageProcessesAction,
+  simulateManageWorkspaceAction,
 } from '../utils/geminiScheduleActions';
 import { toPersianDigits } from '../utils/persianDate';
 
@@ -131,6 +146,8 @@ export interface GeminiChatbotProps {
   currentMonthName: string;
   dailyProcesses?: DailyProcessMap;
   swapRequests?: ShiftSwapRequest[];
+  unlockedMonths?: string[];
+  publishedRange?: PublishedRange | null;
   openChatSignal?: number;
   externalPromptRequest?: ExternalChatPromptRequest | null;
   onApplyGeneratedMonth?: (
@@ -144,6 +161,18 @@ export interface GeminiChatbotProps {
     summaryTitle: string,
     targetFocus?: { year: number; monthCode: string }
   ) => void;
+  onApplyProcessesMutation?: (
+    nextProcesses: DailyProcessMap,
+    summaryTitle: string
+  ) => void;
+  onApplyWorkspaceMutation?: (payload: {
+    nextSchedule?: ShiftEntry[];
+    nextPersonnelList?: Personnel[];
+    nextSwapRequests?: ShiftSwapRequest[];
+    nextUnlockedMonths?: string[];
+    nextPublishedRange?: PublishedRange | null;
+    summaryTitle: string;
+  }) => void;
   onClose?: () => void;
 }
 
@@ -456,7 +485,12 @@ const MarkdownMessageBody: React.FC<{ content: string }> = ({ content }) => {
 
 interface AppliedActionRecord {
   status: 'applied' | 'previewed';
-  previousSchedule: ShiftEntry[];
+  previousSchedule?: ShiftEntry[];
+  previousDailyProcesses?: DailyProcessMap;
+  previousPersonnelList?: Personnel[];
+  previousSwapRequests?: ShiftSwapRequest[];
+  previousUnlockedMonths?: string[];
+  previousPublishedRange?: PublishedRange | null;
   appliedAtLabel: string;
   description: string;
 }
@@ -989,6 +1023,462 @@ const ApplyChangesActionCard: React.FC<{
   );
 };
 
+const DeleteScheduleActionCard: React.FC<{
+  action: GeminiDeleteScheduleAction;
+  actionKey: string;
+  schedule: ShiftEntry[];
+  currentYear: number;
+  currentMonthCode: string;
+  appliedRecord?: AppliedActionRecord;
+  canApply: boolean;
+  onConfirmDelete: (
+    actionKey: string,
+    remainingSchedule: ShiftEntry[],
+    title: string
+  ) => void;
+  onUndo: (actionKey: string) => void;
+  onRefinePrompt: (prefill: string) => void;
+}> = ({
+  action,
+  actionKey,
+  schedule,
+  currentYear,
+  currentMonthCode,
+  appliedRecord,
+  canApply,
+  onConfirmDelete,
+  onUndo,
+  onRefinePrompt,
+}) => {
+  const sim = useMemo(
+    () =>
+      simulateDeleteScheduleAction(
+        action,
+        schedule,
+        currentYear,
+        currentMonthCode
+      ),
+    [action, schedule, currentYear, currentMonthCode]
+  );
+
+  const isApplied = appliedRecord?.status === 'applied';
+  const targetLabel =
+    sim.affectedMonthLabels.length > 0
+      ? sim.affectedMonthLabels.join('، ')
+      : 'بازه انتخابی';
+
+  return (
+    <div className="my-2.5 rounded-xl border border-rose-200 bg-white shadow-xs overflow-hidden text-right">
+      <div className="px-3 py-2.5 bg-rose-50/85 border-b border-rose-100 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-rose-600 text-white flex items-center justify-center shrink-0">
+            <Trash2 size={14} />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-black text-rose-950 truncate">
+              {action.title || `حذف برنامه شیفت ${targetLabel}`}
+            </div>
+            <div className="text-[11px] font-semibold text-rose-800/85 tabular-nums">
+              {targetLabel} • {toPersianDigits(String(sim.removedCount))} روز آماده حذف
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="p-3 space-y-2 text-[11.5px]">
+        {action.reason && (
+          <p className="text-slate-600 leading-relaxed">{action.reason}</p>
+        )}
+
+        {sim.removedCount > 0 ? (
+          <div className="rounded-lg bg-rose-50/60 border border-rose-200/80 px-2.5 py-2 space-y-1">
+            <div className="font-bold text-rose-900">
+              {toPersianDigits(String(sim.removedCount))} ردیف شیفت از جدول کل سامانه حذف خواهد شد:
+            </div>
+            {sim.removedDateSamples.length > 0 && (
+              <div className="text-[11px] text-rose-800 tabular-nums leading-relaxed">
+                نمونه تاریخ‌ها: {sim.removedDateSamples.join('، ')}
+                {sim.removedCount > sim.removedDateSamples.length ? ' ...' : ''}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 text-[11px]">
+            {isApplied
+              ? 'این بخش از برنامه شیفت با موفقیت حذف شده است.'
+              : 'در تاریخ یا ماه مشخص‌شده هیچ شیفتی در جدول فعلی وجود ندارد.'}
+          </div>
+        )}
+
+        {sim.warnings.length > 0 && !isApplied && (
+          <div className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[11px] text-amber-900 space-y-0.5">
+            {sim.warnings.map((w, idx) => (
+              <div key={idx}>• {w}</div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="px-3 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+        {isApplied ? (
+          <>
+            <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-emerald-700">
+              <CheckCircle2 size={15} />
+              <span>حذف با موفقیت اعمال شد ({appliedRecord.appliedAtLabel})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onUndo(actionKey)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-bold transition cursor-pointer"
+            >
+              <Undo2 size={13} />
+              <span>لغو حذف و بازگردانی</span>
+            </button>
+          </>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5 w-full">
+            <button
+              type="button"
+              disabled={!canApply || sim.removedCount === 0}
+              onClick={() =>
+                onConfirmDelete(
+                  actionKey,
+                  sim.remainingSchedule,
+                  action.title || `حذف شیفت‌های ${targetLabel}`
+                )
+              }
+              className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-[11.5px] font-extrabold transition cursor-pointer"
+            >
+              <Trash2 size={14} />
+              <span>تایید و حذف از برنامه</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onRefinePrompt(`محدوده حذف پیشنهادی (${targetLabel}) را اصلاح کن: `)
+              }
+              className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-bold transition cursor-pointer"
+            >
+              <Pencil size={13} />
+              <span>اصلاح محدوده</span>
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const ManageProcessesActionCard: React.FC<{
+  action: GeminiManageProcessesAction;
+  actionKey: string;
+  dailyProcesses: DailyProcessMap;
+  personnelList: Personnel[];
+  currentYear: number;
+  currentMonthCode: string;
+  appliedRecord?: AppliedActionRecord;
+  canApply: boolean;
+  onApplyProcesses: (
+    actionKey: string,
+    nextProcesses: DailyProcessMap,
+    title: string
+  ) => void;
+  onUndo: (actionKey: string) => void;
+  onRefinePrompt: (prefill: string) => void;
+}> = ({
+  action,
+  actionKey,
+  dailyProcesses,
+  personnelList,
+  currentYear,
+  currentMonthCode,
+  appliedRecord,
+  canApply,
+  onApplyProcesses,
+  onUndo,
+  onRefinePrompt,
+}) => {
+  const sim = useMemo(
+    () =>
+      simulateManageProcessesAction(
+        action,
+        dailyProcesses,
+        personnelList,
+        currentYear,
+        currentMonthCode
+      ),
+    [action, dailyProcesses, personnelList, currentYear, currentMonthCode]
+  );
+
+  const isApplied = appliedRecord?.status === 'applied';
+
+  return (
+    <div className="my-2.5 rounded-xl border border-teal-200 bg-white shadow-xs overflow-hidden text-right">
+      <div className="px-3 py-2.5 bg-teal-50/85 border-b border-teal-100 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0">
+            <FlaskConical size={14} />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-black text-teal-950 truncate">
+              {action.title || 'مدیریت پروسه‌های تولید و بیوراکتورها'}
+            </div>
+            <div className="text-[11px] font-semibold text-teal-800/85 tabular-nums">
+              {toPersianDigits(String(sim.appliedCount))} عملیات آماده اجرا روی تقویم تولید
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="p-3 space-y-2 text-[11.5px]">
+        {action.rationale && (
+          <p className="text-slate-600 leading-relaxed">{action.rationale}</p>
+        )}
+
+        {sim.appliedDescriptions.length > 0 ? (
+          <ul className="space-y-1.5">
+            {sim.appliedDescriptions.map((desc, idx) => (
+              <li key={idx} className="flex items-start gap-1.5 text-slate-800 leading-snug">
+                <CheckCircle2 size={13} className="text-teal-600 shrink-0 mt-0.5" />
+                <span className="font-semibold">{desc}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 text-[11px]">
+            {isApplied
+              ? 'تغییرات پروسه‌ها با موفقیت ثبت شده است.'
+              : 'تغییر معتبری روی پروسه‌های فعلی تطبیق پیدا نکرد.'}
+          </div>
+        )}
+
+        {sim.warnings.length > 0 && !isApplied && (
+          <div className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[11px] text-amber-900 space-y-0.5">
+            {sim.warnings.map((w, idx) => (
+              <div key={idx}>• {w}</div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="px-3 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+        {isApplied ? (
+          <>
+            <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-emerald-700">
+              <CheckCircle2 size={15} />
+              <span>پروسه‌ها به‌روزرسانی شد ({appliedRecord.appliedAtLabel})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onUndo(actionKey)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-bold transition cursor-pointer"
+            >
+              <Undo2 size={13} />
+              <span>لغو و بازگشت به قبل</span>
+            </button>
+          </>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5 w-full">
+            <button
+              type="button"
+              disabled={!canApply || sim.appliedCount === 0}
+              onClick={() =>
+                onApplyProcesses(
+                  actionKey,
+                  sim.nextDailyProcesses,
+                  action.title || 'به‌روزرسانی پروسه‌های تولید'
+                )
+              }
+              className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-[11.5px] font-extrabold transition cursor-pointer"
+            >
+              <Check size={14} />
+              <span>تایید و اعمال روی پروسه‌ها</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onRefinePrompt(`تغییرات پیشنهادی پروسه‌های تولید را اصلاح کن: `)
+              }
+              className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-bold transition cursor-pointer"
+            >
+              <Pencil size={13} />
+              <span>اصلاح</span>
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const ManageWorkspaceActionCard: React.FC<{
+  action: GeminiManageWorkspaceAction;
+  actionKey: string;
+  schedule: ShiftEntry[];
+  personnelList: Personnel[];
+  swapRequests: ShiftSwapRequest[];
+  unlockedMonths: string[];
+  publishedRange: PublishedRange | null;
+  currentYear: number;
+  currentMonthCode: string;
+  appliedRecord?: AppliedActionRecord;
+  canApply: boolean;
+  onApplyWorkspace: (
+    actionKey: string,
+    payload: {
+      nextSchedule?: ShiftEntry[];
+      nextPersonnelList?: Personnel[];
+      nextSwapRequests?: ShiftSwapRequest[];
+      nextUnlockedMonths?: string[];
+      nextPublishedRange?: PublishedRange | null;
+      summaryTitle: string;
+    }
+  ) => void;
+  onUndo: (actionKey: string) => void;
+  onRefinePrompt: (prefill: string) => void;
+}> = ({
+  action,
+  actionKey,
+  schedule,
+  personnelList,
+  swapRequests,
+  unlockedMonths,
+  publishedRange,
+  currentYear,
+  currentMonthCode,
+  appliedRecord,
+  canApply,
+  onApplyWorkspace,
+  onUndo,
+  onRefinePrompt,
+}) => {
+  const sim = useMemo(
+    () =>
+      simulateManageWorkspaceAction(action, {
+        schedule,
+        personnelList,
+        swapRequests,
+        unlockedMonths,
+        publishedRange,
+        activeYear: currentYear,
+        activeMonthCode: currentMonthCode,
+      }),
+    [
+      action,
+      schedule,
+      personnelList,
+      swapRequests,
+      unlockedMonths,
+      publishedRange,
+      currentYear,
+      currentMonthCode,
+    ]
+  );
+
+  const isApplied = appliedRecord?.status === 'applied';
+
+  return (
+    <div className="my-2.5 rounded-xl border border-violet-200 bg-white shadow-xs overflow-hidden text-right">
+      <div className="px-3 py-2.5 bg-violet-50/85 border-b border-violet-100 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-violet-600 text-white flex items-center justify-center shrink-0">
+            <SlidersHorizontal size={14} />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs font-black text-violet-950 truncate">
+              {action.title || 'مدیریت پرسنل، جابه‌جایی و تنظیمات سامانه'}
+            </div>
+            <div className="text-[11px] font-semibold text-violet-800/85 tabular-nums">
+              {toPersianDigits(String(sim.appliedCount))} عملیات مدیریتی آماده اجرا
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="p-3 space-y-2 text-[11.5px]">
+        {action.rationale && (
+          <p className="text-slate-600 leading-relaxed">{action.rationale}</p>
+        )}
+
+        {sim.appliedDescriptions.length > 0 ? (
+          <ul className="space-y-1.5">
+            {sim.appliedDescriptions.map((desc, idx) => (
+              <li key={idx} className="flex items-start gap-1.5 text-slate-800 leading-snug">
+                <CheckCircle2 size={13} className="text-violet-600 shrink-0 mt-0.5" />
+                <span className="font-semibold">{desc}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 text-[11px]">
+            {isApplied
+              ? 'تغییرات مدیریتی با موفقیت اعمال شده است.'
+              : 'تغییر معتبری با وضعیت فعلی سامانه تطبیق پیدا نکرد.'}
+          </div>
+        )}
+
+        {sim.warnings.length > 0 && !isApplied && (
+          <div className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[11px] text-amber-900 space-y-0.5">
+            {sim.warnings.map((w, idx) => (
+              <div key={idx}>• {w}</div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="px-3 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+        {isApplied ? (
+          <>
+            <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-emerald-700">
+              <CheckCircle2 size={15} />
+              <span>تنظیمات و تغییرات اعمال شد ({appliedRecord.appliedAtLabel})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onUndo(actionKey)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-bold transition cursor-pointer"
+            >
+              <Undo2 size={13} />
+              <span>لغو و بازگشت به قبل</span>
+            </button>
+          </>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5 w-full">
+            <button
+              type="button"
+              disabled={!canApply || sim.appliedCount === 0}
+              onClick={() =>
+                onApplyWorkspace(actionKey, {
+                  ...(sim.changedSchedule ? { nextSchedule: sim.nextSchedule } : {}),
+                  ...(sim.changedPersonnel ? { nextPersonnelList: sim.nextPersonnelList } : {}),
+                  ...(sim.changedSwaps ? { nextSwapRequests: sim.nextSwapRequests } : {}),
+                  ...(sim.changedUnlockedMonths ? { nextUnlockedMonths: sim.nextUnlockedMonths } : {}),
+                  ...(sim.changedPublishedRange ? { nextPublishedRange: sim.nextPublishedRange } : {}),
+                  summaryTitle: action.title || 'اعمال تغییرات مدیریتی سامانه',
+                })
+              }
+              className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-[11.5px] font-extrabold transition cursor-pointer"
+            >
+              <Check size={14} />
+              <span>تایید و اعمال تغییرات</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onRefinePrompt(`این تغییرات مدیریتی را اصلاح کن: `)
+              }
+              className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-bold transition cursor-pointer"
+            >
+              <Pencil size={13} />
+              <span>اصلاح</span>
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
 export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
   schedule,
   personnelList,
@@ -997,10 +1487,14 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
   currentMonthName,
   dailyProcesses,
   swapRequests,
+  unlockedMonths = [],
+  publishedRange = null,
   openChatSignal,
   externalPromptRequest,
   onApplyGeneratedMonth,
   onApplyScheduleMutation,
+  onApplyProcessesMutation,
+  onApplyWorkspaceMutation,
   onClose,
 }) => {
   // Restore persisted settings & conversation
@@ -1099,6 +1593,8 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
         currentMonthName,
         dailyProcesses,
         swapRequests,
+        unlockedMonths,
+        publishedRange,
       }),
     [
       schedule,
@@ -1108,6 +1604,8 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
       currentMonthName,
       dailyProcesses,
       swapRequests,
+      unlockedMonths,
+      publishedRange,
     ]
   );
 
@@ -1228,12 +1726,17 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
             todayJalali: liveSnapshot.todayJalali,
             shiftWorkers: liveSnapshot.shiftWorkers,
             supervisors: liveSnapshot.supervisors,
+            personnelDirectorySummary: liveSnapshot.personnelDirectorySummary,
             workerStatsSummary: liveSnapshot.workerStatsSummary,
             conflictsSummary: liveSnapshot.conflictsSummary,
+            allConflictsSummary: liveSnapshot.allConflictsSummary,
             scheduleSummary: liveSnapshot.scheduleSummary,
+            allMonthsScheduleSummary: liveSnapshot.allMonthsScheduleSummary,
             processesSummary: liveSnapshot.processesSummary,
+            allProcessesSummary: liveSnapshot.allProcessesSummary,
             swapRequestsSummary: liveSnapshot.swapRequestsSummary,
             existingMonthsSummary: liveSnapshot.existingMonthsSummary,
+            settingsSummary: liveSnapshot.settingsSummary,
             fairnessOverview: liveSnapshot.fairnessOverview,
             recommendedNextMonth: liveSnapshot.recommendedNextMonth,
             tailBoundarySummary: liveSnapshot.tailBoundarySummary,
@@ -1618,21 +2121,170 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
     [onApplyScheduleMutation, schedule]
   );
 
+  const handleDeleteScheduleAction = useCallback(
+    (actionKey: string, remainingSchedule: ShiftEntry[], title: string) => {
+      if (!onApplyScheduleMutation) return;
+      const snapshot = schedule.map((e) => ({
+        ...e,
+        extraDayPersons: e.extraDayPersons ? [...e.extraDayPersons] : undefined,
+        extraNightPersons: e.extraNightPersons ? [...e.extraNightPersons] : undefined,
+      }));
+      setAppliedActions((prev) => ({
+        ...prev,
+        [actionKey]: {
+          status: 'applied',
+          previousSchedule: snapshot,
+          appliedAtLabel: formatTimeFa(new Date().toISOString()),
+          description: title,
+        },
+      }));
+      onApplyScheduleMutation(remainingSchedule, title);
+    },
+    [onApplyScheduleMutation, schedule]
+  );
+
+  const handleApplyProcessesAction = useCallback(
+    (actionKey: string, nextDailyProcesses: DailyProcessMap, title: string) => {
+      if (!onApplyProcessesMutation) return;
+      const snapshot: DailyProcessMap = {};
+      for (const [k, list] of Object.entries(dailyProcesses || {})) {
+        if (Array.isArray(list)) {
+          snapshot[k] = list.map((item) => ({
+            ...item,
+            assignedStaff: item.assignedStaff ? [...item.assignedStaff] : undefined,
+          }));
+        }
+      }
+      setAppliedActions((prev) => ({
+        ...prev,
+        [actionKey]: {
+          status: 'applied',
+          previousDailyProcesses: snapshot,
+          appliedAtLabel: formatTimeFa(new Date().toISOString()),
+          description: title,
+        },
+      }));
+      onApplyProcessesMutation(nextDailyProcesses, title);
+    },
+    [onApplyProcessesMutation, dailyProcesses]
+  );
+
+  const handleApplyWorkspaceAction = useCallback(
+    (
+      actionKey: string,
+      payload: {
+        nextSchedule?: ShiftEntry[];
+        nextPersonnelList?: Personnel[];
+        nextSwapRequests?: ShiftSwapRequest[];
+        nextUnlockedMonths?: string[];
+        nextPublishedRange?: PublishedRange | null;
+        summaryTitle: string;
+      }
+    ) => {
+      if (!onApplyWorkspaceMutation) return;
+      const schedBackup =
+        payload.nextSchedule !== undefined
+          ? schedule.map((e) => ({
+              ...e,
+              extraDayPersons: e.extraDayPersons ? [...e.extraDayPersons] : undefined,
+              extraNightPersons: e.extraNightPersons ? [...e.extraNightPersons] : undefined,
+            }))
+          : undefined;
+      const personnelBackup =
+        payload.nextPersonnelList !== undefined
+          ? personnelList.map((p) => ({ ...p, roles: [...p.roles] }))
+          : undefined;
+      const swapsBackup =
+        payload.nextSwapRequests !== undefined
+          ? (swapRequests || []).map((s) => ({ ...s }))
+          : undefined;
+      const unlockedBackup =
+        payload.nextUnlockedMonths !== undefined ? [...unlockedMonths] : undefined;
+      const rangeBackup =
+        payload.nextPublishedRange !== undefined
+          ? publishedRange
+            ? {
+                ...publishedRange,
+                from: { ...publishedRange.from },
+                to: { ...publishedRange.to },
+              }
+            : null
+          : undefined;
+
+      setAppliedActions((prev) => ({
+        ...prev,
+        [actionKey]: {
+          status: 'applied',
+          ...(schedBackup !== undefined ? { previousSchedule: schedBackup } : {}),
+          ...(personnelBackup !== undefined ? { previousPersonnelList: personnelBackup } : {}),
+          ...(swapsBackup !== undefined ? { previousSwapRequests: swapsBackup } : {}),
+          ...(unlockedBackup !== undefined ? { previousUnlockedMonths: unlockedBackup } : {}),
+          ...(rangeBackup !== undefined ? { previousPublishedRange: rangeBackup } : {}),
+          appliedAtLabel: formatTimeFa(new Date().toISOString()),
+          description: payload.summaryTitle,
+        },
+      }));
+      onApplyWorkspaceMutation(payload);
+    },
+    [
+      onApplyWorkspaceMutation,
+      schedule,
+      personnelList,
+      swapRequests,
+      unlockedMonths,
+      publishedRange,
+    ]
+  );
+
   const handleUndoAppliedAction = useCallback(
     (actionKey: string) => {
       const record = appliedActions[actionKey];
-      if (!record || !onApplyScheduleMutation) return;
-      onApplyScheduleMutation(
-        record.previousSchedule,
-        `بازگردانی و لغو «${record.description}»`
-      );
+      if (!record) return;
+      const undoLabel = `بازگردانی و لغو «${record.description}»`;
+
+      if (record.previousDailyProcesses !== undefined && onApplyProcessesMutation) {
+        onApplyProcessesMutation(record.previousDailyProcesses, undoLabel);
+      } else if (
+        (record.previousPersonnelList !== undefined ||
+          record.previousSwapRequests !== undefined ||
+          record.previousUnlockedMonths !== undefined ||
+          record.previousPublishedRange !== undefined) &&
+        onApplyWorkspaceMutation
+      ) {
+        onApplyWorkspaceMutation({
+          ...(record.previousSchedule !== undefined
+            ? { nextSchedule: record.previousSchedule }
+            : {}),
+          ...(record.previousPersonnelList !== undefined
+            ? { nextPersonnelList: record.previousPersonnelList }
+            : {}),
+          ...(record.previousSwapRequests !== undefined
+            ? { nextSwapRequests: record.previousSwapRequests }
+            : {}),
+          ...(record.previousUnlockedMonths !== undefined
+            ? { nextUnlockedMonths: record.previousUnlockedMonths }
+            : {}),
+          ...(record.previousPublishedRange !== undefined
+            ? { nextPublishedRange: record.previousPublishedRange }
+            : {}),
+          summaryTitle: undoLabel,
+        });
+      } else if (record.previousSchedule !== undefined && onApplyScheduleMutation) {
+        onApplyScheduleMutation(record.previousSchedule, undoLabel);
+      }
+
       setAppliedActions((prev) => {
         const next = { ...prev };
         delete next[actionKey];
         return next;
       });
     },
-    [appliedActions, onApplyScheduleMutation]
+    [
+      appliedActions,
+      onApplyScheduleMutation,
+      onApplyProcessesMutation,
+      onApplyWorkspaceMutation,
+    ]
   );
 
   const handleRefinePrompt = useCallback((prefill: string) => {
@@ -1941,6 +2593,62 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
                                       appliedRecord={appliedActions[actionKey]}
                                       canApply={Boolean(onApplyGeneratedMonth) && !isStreaming}
                                       onApproveAndApply={handleApproveGeneratedMonthAction}
+                                      onUndo={handleUndoAppliedAction}
+                                      onRefinePrompt={handleRefinePrompt}
+                                    />
+                                  );
+                                }
+                                if (seg.action.type === 'delete_schedule_data') {
+                                  return (
+                                    <DeleteScheduleActionCard
+                                      key={actionKey}
+                                      action={seg.action}
+                                      actionKey={actionKey}
+                                      schedule={schedule}
+                                      currentYear={currentYear}
+                                      currentMonthCode={currentMonthCode}
+                                      appliedRecord={appliedActions[actionKey]}
+                                      canApply={Boolean(onApplyScheduleMutation) && !isStreaming}
+                                      onConfirmDelete={handleDeleteScheduleAction}
+                                      onUndo={handleUndoAppliedAction}
+                                      onRefinePrompt={handleRefinePrompt}
+                                    />
+                                  );
+                                }
+                                if (seg.action.type === 'manage_processes') {
+                                  return (
+                                    <ManageProcessesActionCard
+                                      key={actionKey}
+                                      action={seg.action}
+                                      actionKey={actionKey}
+                                      dailyProcesses={dailyProcesses || {}}
+                                      personnelList={personnelList}
+                                      currentYear={currentYear}
+                                      currentMonthCode={currentMonthCode}
+                                      appliedRecord={appliedActions[actionKey]}
+                                      canApply={Boolean(onApplyProcessesMutation) && !isStreaming}
+                                      onApplyProcesses={handleApplyProcessesAction}
+                                      onUndo={handleUndoAppliedAction}
+                                      onRefinePrompt={handleRefinePrompt}
+                                    />
+                                  );
+                                }
+                                if (seg.action.type === 'manage_workspace') {
+                                  return (
+                                    <ManageWorkspaceActionCard
+                                      key={actionKey}
+                                      action={seg.action}
+                                      actionKey={actionKey}
+                                      schedule={schedule}
+                                      personnelList={personnelList}
+                                      swapRequests={swapRequests || []}
+                                      unlockedMonths={unlockedMonths}
+                                      publishedRange={publishedRange}
+                                      currentYear={currentYear}
+                                      currentMonthCode={currentMonthCode}
+                                      appliedRecord={appliedActions[actionKey]}
+                                      canApply={Boolean(onApplyWorkspaceMutation) && !isStreaming}
+                                      onApplyWorkspace={handleApplyWorkspaceAction}
                                       onUndo={handleUndoAppliedAction}
                                       onRefinePrompt={handleRefinePrompt}
                                     />
