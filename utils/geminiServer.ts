@@ -149,6 +149,74 @@ export function resolveGeminiModel(
   };
 }
 
+const SCHEDULE_MUTATION_PROMPT_REGEX =
+  /(بچین|چیدمان|چیدن|ماه جدید|ماه بعد|تغییر بده|جابجا|جا به جا|اصلاح کن|رفع تداخل|تعادل|پاک کن|حذف کن|اضافه کن|ویرایش|برنامه.*تقسیم|شیفت.*تقسیم|برنامه ماه)/;
+
+export function buildGeminiExecutionCandidates(
+  requestedMode: unknown,
+  primaryResolved: ResolvedGeminiModel,
+  latestUserText: string
+): ResolvedGeminiModel[] {
+  const mode: GeminiModelMode =
+    typeof requestedMode === 'string' && VALID_MODES.has(requestedMode as GeminiModelMode)
+      ? (requestedMode as GeminiModelMode)
+      : 'auto';
+
+  if (mode === 'hydrogen-high') {
+    // User explicitly selected Hydrogen High: stay strictly on gemini-4-hydrogen (never downgrade to Flash-Lite)
+    return [
+      primaryResolved,
+      {
+        model: 'gemini-4-hydrogen',
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        tierLabel: 'Gemini 4 Hydrogen (عمق متعادل — قفل روی Hydrogen)',
+      },
+      {
+        model: 'gemini-4-hydrogen',
+        thinkingLevel: ThinkingLevel.LOW,
+        tierLabel: 'Gemini 4 Hydrogen (تلاش مجدد — قفل روی Hydrogen)',
+      },
+    ];
+  }
+
+  if (mode === 'gemini-4-hydrogen') {
+    // User explicitly selected Gemini 4 Hydrogen: never downgrade to Flash-Lite
+    return [
+      primaryResolved,
+      {
+        model: 'gemini-4-hydrogen',
+        thinkingLevel: ThinkingLevel.LOW,
+        tierLabel: 'Gemini 4 Hydrogen (تلاش مجدد — قفل روی Hydrogen)',
+      },
+    ];
+  }
+
+  if (mode === 'gemini-3.1-flash-lite') {
+    return [primaryResolved];
+  }
+
+  // Auto mode: retry Hydrogen cleanly first; only allow Flash-Lite fallback for non-mutating/read-only queries
+  if (primaryResolved.model === 'gemini-4-hydrogen') {
+    const candidates: ResolvedGeminiModel[] = [primaryResolved];
+    if (primaryResolved.thinkingLevel === ThinkingLevel.HIGH) {
+      candidates.push({
+        model: 'gemini-4-hydrogen',
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        tierLabel: 'خودکار ← Hydrogen (عمق متعادل)',
+      });
+    }
+    if (!SCHEDULE_MUTATION_PROMPT_REGEX.test((latestUserText || '').trim())) {
+      candidates.push({
+        model: 'gemini-3.1-flash-lite',
+        tierLabel: 'خودکار ← Flash-Lite (پشتیبان سریع)',
+      });
+    }
+    return candidates;
+  }
+
+  return [primaryResolved];
+}
+
 const PERSONA_INSTRUCTIONS: Record<GeminiPersonaRoleId, string> = {
   operations_chief: `شما «دستیار جامع و اجرایی مدیریت ShiftFlow FMD» در کارخانه تولید واکسن تب برفکی (FMD) هستید.
 شما به کل اطلاعات زنده تمام ماه‌ها، کارشناسان، پروسه‌ها، درخواست‌های جابه‌جایی و تنظیمات دسترسی خواندن و نوشتن (با تأیید مدیر) دارید:

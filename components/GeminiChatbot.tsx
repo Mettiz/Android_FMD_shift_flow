@@ -125,8 +125,10 @@ interface ChatMessage {
   role: 'user' | 'model';
   content: string;
   timestamp: string;
+  requestedModelMode?: GeminiModelMode;
   modelUsed?: string;
   tierLabel?: string;
+  fallbackWarning?: string;
   isStreaming?: boolean;
   error?: string;
 }
@@ -529,6 +531,7 @@ const GenerateMonthActionCard: React.FC<{
 }) => {
   const [showWorkersTable, setShowWorkersTable] = useState(false);
   const [showDaysTable, setShowDaysTable] = useState(false);
+  const [allowCriticalApply, setAllowCriticalApply] = useState(false);
 
   const sim = useMemo(
     () =>
@@ -544,6 +547,7 @@ const GenerateMonthActionCard: React.FC<{
 
   const monthTitle = `${sim.targetMonthName} ${toPersianDigits(String(sim.targetYear))}`;
   const isApplied = appliedRecord?.status === 'applied';
+  const hasCriticalConflict = sim.criticalConflictsCount > 0;
 
   return (
     <div className="my-2.5 rounded-xl border border-indigo-200 bg-white shadow-xs overflow-hidden text-right">
@@ -762,25 +766,43 @@ const GenerateMonthActionCard: React.FC<{
             </button>
           </>
         ) : (
-          <div className="flex flex-wrap items-center gap-1.5 w-full">
-            <button
-              type="button"
-              disabled={!canApply}
-              onClick={() =>
-                onApproveAndApply(
-                  actionKey,
-                  sim.targetYear,
-                  sim.targetMonthCode,
-                  sim.evaluation.schedule,
-                  'apply',
-                  `اعمال برنامه ${monthTitle}`
-                )
-              }
-              className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11.5px] font-extrabold transition cursor-pointer"
-            >
-              <Check size={14} />
-              <span>تایید و اعمال در برنامه</span>
-            </button>
+          <div className="w-full space-y-2">
+            {hasCriticalConflict && (
+              <label className="flex items-center gap-2 text-[11px] font-bold text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={allowCriticalApply}
+                  onChange={(e) => setAllowCriticalApply(e.target.checked)}
+                  className="accent-rose-600 w-3.5 h-3.5 shrink-0"
+                />
+                <span>
+                  این پیش‌نویس {toPersianDigits(String(sim.criticalConflictsCount))} تداخل بحرانی دارد؛ با آگاهی اجازه اعمال می‌دهم
+                </span>
+              </label>
+            )}
+            <div className="flex flex-wrap items-center gap-1.5 w-full">
+              <button
+                type="button"
+                disabled={!canApply || (hasCriticalConflict && !allowCriticalApply)}
+                onClick={() =>
+                  onApproveAndApply(
+                    actionKey,
+                    sim.targetYear,
+                    sim.targetMonthCode,
+                    sim.evaluation.schedule,
+                    'apply',
+                    `اعمال برنامه ${monthTitle}`
+                  )
+                }
+                className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11.5px] font-extrabold transition cursor-pointer"
+              >
+                <Check size={14} />
+                <span>
+                  {hasCriticalConflict && !allowCriticalApply
+                    ? 'تداخل بحرانی دارد — ابتدا اصلاح کنید'
+                    : 'تایید و اعمال در برنامه'}
+                </span>
+              </button>
             <button
               type="button"
               disabled={!canApply}
@@ -811,6 +833,7 @@ const GenerateMonthActionCard: React.FC<{
               <Pencil size={13} />
               <span>اصلاح</span>
             </button>
+            </div>
           </div>
         )}
       </div>
@@ -848,6 +871,8 @@ const ApplyChangesActionCard: React.FC<{
   onUndo,
   onRefinePrompt,
 }) => {
+  const [allowCriticalApply, setAllowCriticalApply] = useState(false);
+
   const sim = useMemo(
     () =>
       simulateApplyShiftChangesAction(
@@ -861,6 +886,8 @@ const ApplyChangesActionCard: React.FC<{
   );
 
   const isApplied = appliedRecord?.status === 'applied';
+  const criticalNewConflicts = sim.newConflictsIntroduced.filter((c) => c.severity === 'critical');
+  const hasCriticalNewConflict = criticalNewConflicts.length > 0;
 
   return (
     <div className="my-2.5 rounded-xl border border-amber-200 bg-white shadow-xs overflow-hidden text-right">
@@ -987,23 +1014,41 @@ const ApplyChangesActionCard: React.FC<{
             </button>
           </>
         ) : (
-          <div className="flex flex-wrap items-center gap-1.5 w-full">
-            <button
-              type="button"
-              disabled={!canApply || sim.appliedCount === 0}
-              onClick={() =>
-                onApplyMutation(
-                  actionKey,
-                  sim.nextSchedule,
-                  action.title || `اعمال اصلاحات ${sim.affectedMonthLabel}`,
-                  { year: sim.targetYear, monthCode: sim.targetMonthCode }
-                )
-              }
-              className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11.5px] font-extrabold transition cursor-pointer"
-            >
-              <Check size={14} />
-              <span>تایید و اعمال تغییرات</span>
-            </button>
+          <div className="w-full space-y-2">
+            {hasCriticalNewConflict && (
+              <label className="flex items-center gap-2 text-[11px] font-bold text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={allowCriticalApply}
+                  onChange={(e) => setAllowCriticalApply(e.target.checked)}
+                  className="accent-rose-600 w-3.5 h-3.5 shrink-0"
+                />
+                <span>
+                  این تغییر {toPersianDigits(String(criticalNewConflicts.length))} تداخل بحرانی جدید ایجاد می‌کند؛ با آگاهی اجازه اعمال می‌دهم
+                </span>
+              </label>
+            )}
+            <div className="flex flex-wrap items-center gap-1.5 w-full">
+              <button
+                type="button"
+                disabled={!canApply || sim.appliedCount === 0 || (hasCriticalNewConflict && !allowCriticalApply)}
+                onClick={() =>
+                  onApplyMutation(
+                    actionKey,
+                    sim.nextSchedule,
+                    action.title || `اعمال اصلاحات ${sim.affectedMonthLabel}`,
+                    { year: sim.targetYear, monthCode: sim.targetMonthCode }
+                  )
+                }
+                className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11.5px] font-extrabold transition cursor-pointer"
+              >
+                <Check size={14} />
+                <span>
+                  {hasCriticalNewConflict && !allowCriticalApply
+                    ? 'تداخل بحرانی دارد — ابتدا اصلاح کنید'
+                    : 'تایید و اعمال تغییرات'}
+                </span>
+              </button>
             <button
               type="button"
               onClick={() =>
@@ -1016,6 +1061,7 @@ const ApplyChangesActionCard: React.FC<{
               <Pencil size={13} />
               <span>اصلاح پیشنهاد</span>
             </button>
+            </div>
           </div>
         )}
       </div>
@@ -1702,6 +1748,7 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
         role: 'model',
         content: '',
         timestamp: nowIso,
+        requestedModelMode: effectiveModelMode,
         isStreaming: true,
       };
 
@@ -1852,6 +1899,10 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
             jsonBody = await response.json();
           } catch {}
           if (response.ok && typeof jsonBody?.reply === 'string' && jsonBody.reply.trim()) {
+            const isLockedHydrogen =
+              effectiveModelMode === 'hydrogen-high' || effectiveModelMode === 'gemini-4-hydrogen';
+            const unexpectedlyDowngraded =
+              isLockedHydrogen && jsonBody.modelUsed === 'gemini-3.1-flash-lite';
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === modelMsgId
@@ -1860,6 +1911,9 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
                       content: jsonBody.reply,
                       modelUsed: jsonBody.modelUsed,
                       tierLabel: jsonBody.tierLabel,
+                      fallbackWarning: unexpectedlyDowngraded
+                        ? 'هشدار: سرور میزبان فعلی به جای Hydrogen از مدل پشتیبان Flash-Lite استفاده کرد. پیش از تایید تغییرات برنامه، تداخل‌ها را بررسی کنید و نسخه جدید سرور را دیپلوی نمایید.'
+                        : undefined,
                       timestamp: jsonBody.timestamp || m.timestamp,
                       isStreaming: false,
                     }
@@ -1930,7 +1984,12 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
             return;
           }
 
+          const isLockedHydrogen =
+            effectiveModelMode === 'hydrogen-high' || effectiveModelMode === 'gemini-4-hydrogen';
+
           if (eventName === 'meta') {
+            const unexpectedlyDowngraded =
+              isLockedHydrogen && parsed.model === 'gemini-3.1-flash-lite';
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === modelMsgId
@@ -1938,6 +1997,9 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
                       ...m,
                       modelUsed: parsed.model,
                       tierLabel: parsed.tierLabel,
+                      fallbackWarning: unexpectedlyDowngraded
+                        ? 'هشدار: سرور میزبان فعلی به جای Hydrogen از مدل پشتیبان Flash-Lite استفاده کرد. پیش از تایید تغییرات برنامه، تداخل‌ها را بررسی کنید و نسخه جدید سرور را دیپلوی نمایید.'
+                        : m.fallbackWarning,
                     }
                   : m
               )
@@ -1963,14 +2025,20 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
               )
             );
           } else if (eventName === 'done') {
+            const finalModel = parsed.model;
+            const unexpectedlyDowngraded =
+              isLockedHydrogen && finalModel === 'gemini-3.1-flash-lite';
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === modelMsgId
                   ? {
                       ...m,
                       isStreaming: false,
-                      modelUsed: parsed.model || m.modelUsed,
+                      modelUsed: finalModel || m.modelUsed,
                       tierLabel: parsed.tierLabel || m.tierLabel,
+                      fallbackWarning: unexpectedlyDowngraded
+                        ? 'هشدار: سرور میزبان فعلی به جای Hydrogen از مدل پشتیبان Flash-Lite استفاده کرد. پیش از تایید تغییرات برنامه، تداخل‌ها را بررسی کنید و نسخه جدید سرور را دیپلوی نمایید.'
+                        : m.fallbackWarning,
                       timestamp: parsed.timestamp || m.timestamp,
                     }
                   : m
@@ -2565,6 +2633,12 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
                     </div>
                   ) : (
                     <div>
+                      {msg.fallbackWarning && (
+                        <div className="mb-2 rounded-lg bg-amber-50 border border-amber-300 px-2.5 py-1.5 text-[11px] font-bold text-amber-900 flex items-start gap-1.5">
+                          <AlertTriangle size={13} className="shrink-0 mt-0.5 text-amber-600" />
+                          <span>{msg.fallbackWarning}</span>
+                        </div>
+                      )}
                       {msg.content ? (
                         (() => {
                           const parsedMsg = parseShiftFlowActions(msg.content);

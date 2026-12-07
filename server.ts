@@ -5,6 +5,7 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { FALLBACK_ROSTER_STATE } from './utils/fallbackRoster.ts';
 import {
+  buildGeminiExecutionCandidates,
   buildShiftFlowSystemInstruction,
   createGeminiClient,
   formatGeminiError,
@@ -1172,17 +1173,12 @@ async function startServer() {
       }
     };
 
-    // If gemini-4-hydrogen is transiently overloaded (503) or returns empty text, fail over to real gemini-3.1-flash-lite
-    const executionCandidates = [primaryResolved];
-    if (primaryResolved.model === 'gemini-4-hydrogen') {
-      executionCandidates.push({
-        model: 'gemini-3.1-flash-lite',
-        tierLabel:
-          !modelMode || modelMode === 'auto'
-            ? 'خودکار ← Flash-Lite (پشتیبان سریع)'
-            : 'Gemini 3.1 Flash-Lite (پشتیبان خودکار)',
-      });
-    }
+    // Build candidate list respecting strict Hydrogen model lock (no silent Flash-Lite fallback when Hydrogen is chosen)
+    const executionCandidates = buildGeminiExecutionCandidates(
+      modelMode,
+      primaryResolved,
+      latestMessage
+    );
 
     let streamedAnyChunk = false;
     let lastError: any = null;
@@ -1272,7 +1268,7 @@ async function startServer() {
             cleanup();
             return;
           }
-          // Break inner retry loop to try next real Gemini candidate
+          // Break inner retry loop to try next candidate
           break;
         }
       }
@@ -1316,16 +1312,11 @@ async function startServer() {
       const primaryResolved = resolveGeminiModel(modelMode, latestMessage, history.length);
       const systemInstruction = buildShiftFlowSystemInstruction(roleId, liveContext);
 
-      const candidates = [primaryResolved];
-      if (primaryResolved.model === 'gemini-4-hydrogen') {
-        candidates.push({
-          model: 'gemini-3.1-flash-lite',
-          tierLabel:
-            !modelMode || modelMode === 'auto'
-              ? 'خودکار ← Flash-Lite (پشتیبان سریع)'
-              : 'Gemini 3.1 Flash-Lite (پشتیبان خودکار)',
-        });
-      }
+      const candidates = buildGeminiExecutionCandidates(
+        modelMode,
+        primaryResolved,
+        latestMessage
+      );
 
       let lastErr: any = null;
       for (const candidate of candidates) {

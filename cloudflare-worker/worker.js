@@ -974,7 +974,39 @@ function normalizeWorkerChatContents(messages) {
   };
 }
 
-function formatWorkerGeminiError(status, rawText) {
+function buildWorkerGeminiExecutionCandidates(requestedMode, primary, latestUserText) {
+  const mode = typeof requestedMode === 'string' && WORKER_GEMINI_MODES.has(requestedMode) ? requestedMode : 'auto';
+  if (mode === 'hydrogen-high') {
+    return [
+      primary,
+      { model: 'gemini-4-hydrogen', thinkingLevel: 'MEDIUM', tierLabel: 'Gemini 4 Hydrogen (عمق متعادل — قفل روی Hydrogen)' },
+      { model: 'gemini-4-hydrogen', thinkingLevel: 'LOW', tierLabel: 'Gemini 4 Hydrogen (تلاش مجدد — قفل روی Hydrogen)' },
+    ];
+  }
+  if (mode === 'gemini-4-hydrogen') {
+    return [
+      primary,
+      { model: 'gemini-4-hydrogen', thinkingLevel: 'LOW', tierLabel: 'Gemini 4 Hydrogen (تلاش مجدد — قفل روی Hydrogen)' },
+    ];
+  }
+  if (mode === 'gemini-3.1-flash-lite') {
+    return [primary];
+  }
+  if (primary.model === 'gemini-4-hydrogen') {
+    const candidates = [primary];
+    if (primary.thinkingLevel === 'HIGH') {
+      candidates.push({ model: 'gemini-4-hydrogen', thinkingLevel: 'MEDIUM', tierLabel: 'خودکار ← Hydrogen (عمق متعادل)' });
+    }
+    const isMutation = /(بچین|چیدمان|چیدن|ماه جدید|ماه بعد|تغییر بده|جابجا|جا به جا|اصلاح کن|رفع تداخل|تعادل|پاک کن|حذف کن|اضافه کن|ویرایش|برنامه.*تقسیم|شیفت.*تقسیم|برنامه ماه)/.test((latestUserText || '').trim());
+    if (!isMutation) {
+      candidates.push({ model: 'gemini-3.1-flash-lite', tierLabel: 'خودکار ← Flash-Lite (پشتیبان سریع)' });
+    }
+    return candidates;
+  }
+  return [primary];
+}
+
+function formatWorkerGeminiError(status, rawText, isHydrogenLocked = false) {
   const msg = String(rawText || '');
   if (
     status === 401 ||
@@ -988,10 +1020,22 @@ function formatWorkerGeminiError(status, rawText) {
     return { status: status === 401 ? 401 : 403, code: 'API_KEY_ERROR', message: 'کلید Gemini API در Worker نامعتبر است یا دسترسی لازم را ندارد.' };
   }
   if (status === 429 || msg.includes('RESOURCE_EXHAUSTED') || msg.toLowerCase().includes('quota')) {
-    return { status: 429, code: 'RATE_LIMIT', message: 'سهمیه یا محدودیت نرخ درخواست Gemini موقتاً تکمیل شده است. کمی بعد دوباره تلاش کنید یا مدل سریع را انتخاب نمایید.' };
+    return {
+      status: 429,
+      code: 'RATE_LIMIT',
+      message: isHydrogenLocked
+        ? 'سهمیه یا محدودیت نرخ درخواست مدل Hydrogen موقتاً تکمیل شده است. برای حفظ دقت برنامه، تغییر خودکار به Flash-Lite غیرفعال است؛ کمی بعد دوباره تلاش کنید.'
+        : 'سهمیه یا محدودیت نرخ درخواست Gemini موقتاً تکمیل شده است. کمی بعد دوباره تلاش کنید یا مدل سریع را انتخاب نمایید.',
+    };
   }
-  if (status === 503 || msg.includes('UNAVAILABLE') || msg.toLowerCase().includes('high demand')) {
-    return { status: 503, code: 'MODEL_OVERLOADED', message: 'این مدل Gemini در این لحظه شلوغ است. چند ثانیه دیگر «تلاش مجدد» را بزنید یا مدل «سریع — Flash-Lite» را انتخاب کنید.' };
+  if (status === 503 || msg.includes('UNAVAILABLE') || msg.toLowerCase().includes('high demand') || msg.toLowerCase().includes('overloaded')) {
+    return {
+      status: 503,
+      code: 'MODEL_OVERLOADED',
+      message: isHydrogenLocked
+        ? 'مدل Gemini 4 Hydrogen در این لحظه با ترافیک بالا یا تاخیر پاسخ‌دهی مواجه است. برای حفظ کیفیت، درخواست روی Flash-Lite ارسال نشد؛ چند ثانیه دیگر «تلاش مجدد» را بزنید.'
+        : 'این مدل Gemini در این لحظه شلوغ است. چند ثانیه دیگر «تلاش مجدد» را بزنید یا مدل «سریع — Flash-Lite» را انتخاب کنید.',
+    };
   }
   if (status === 404 || msg.includes('NOT_FOUND')) {
     return { status: 404, code: 'MODEL_NOT_FOUND', message: 'مدل درخواستی Gemini در دسترس نبود.' };
@@ -1053,18 +1097,10 @@ async function handleWorkerGeminiChat(request, env, url) {
     return jsonResponse({ code: 'EMPTY_MESSAGE', message: 'لطفاً پیام خود را وارد نمایید.' }, 400);
   }
 
+  const isHydrogenLocked = modelMode === 'hydrogen-high' || modelMode === 'gemini-4-hydrogen';
   const primary = resolveWorkerGeminiModel(modelMode, latestMessage, contents.length);
   const systemInstruction = buildWorkerGeminiSystemInstruction(roleId, liveContext);
-  const candidates = [primary];
-  if (primary.model === 'gemini-4-hydrogen') {
-    candidates.push({
-      model: 'gemini-3.1-flash-lite',
-      tierLabel:
-        !modelMode || modelMode === 'auto'
-          ? 'خودکار ← Flash-Lite (پشتیبان سریع)'
-          : 'Gemini 3.1 Flash-Lite (پشتیبان خودکار)',
-    });
-  }
+  const candidates = buildWorkerGeminiExecutionCandidates(modelMode, primary, latestMessage);
 
   const buildPayload = (cand) => {
     const reqPayload = { systemInstruction: { parts: [{ text: systemInstruction }] }, contents };
@@ -1074,17 +1110,26 @@ async function handleWorkerGeminiChat(request, env, url) {
 
   if (!url.pathname.endsWith('/stream')) {
     let lastErr = null;
-    for (const cand of candidates) {
+    for (let i = 0; i < candidates.length; i++) {
+      const cand = candidates[i];
+      const timeoutMs = cand.thinkingLevel === 'HIGH' ? 28000 : 22000;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
       try {
         const res = await fetch(`${WORKER_GEMINI_API_BASE}/${cand.model}:generateContent`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey, 'User-Agent': 'aistudio-build' },
           body: buildPayload(cand),
+          signal: ctrl.signal,
         });
+        clearTimeout(timer);
         const rawText = await res.text();
         if (!res.ok) {
-          lastErr = formatWorkerGeminiError(res.status, rawText);
-          if (lastErr.status >= 500 || lastErr.code === 'MODEL_OVERLOADED') continue;
+          lastErr = formatWorkerGeminiError(res.status, rawText, isHydrogenLocked);
+          if (lastErr.status >= 500 || lastErr.code === 'MODEL_OVERLOADED') {
+            if (i + 1 < candidates.length) await new Promise((r) => setTimeout(r, 450));
+            continue;
+          }
           return jsonResponse(lastErr, lastErr.status);
         }
         const reply = extractWorkerCandidateText(JSON.parse(rawText)).trim();
@@ -1094,7 +1139,9 @@ async function handleWorkerGeminiChat(request, env, url) {
         }
         return jsonResponse({ reply, modelUsed: cand.model, tierLabel: cand.tierLabel, timestamp: new Date().toISOString() });
       } catch (err) {
-        lastErr = formatWorkerGeminiError(502, err?.message || String(err));
+        clearTimeout(timer);
+        const isAbort = err?.name === 'AbortError';
+        lastErr = formatWorkerGeminiError(isAbort ? 503 : 502, isAbort ? 'UNAVAILABLE timeout' : (err?.message || String(err)), isHydrogenLocked);
       }
     }
     return jsonResponse(lastErr || { code: 'GEMINI_UPSTREAM_ERROR', message: 'خطا در ارتباط با Gemini.' }, lastErr?.status || 502);
@@ -1124,28 +1171,38 @@ async function handleWorkerGeminiChat(request, env, url) {
         } catch {}
       };
 
-      for (const cand of candidates) {
-        sendEvent('meta', { model: cand.model, tierLabel: cand.tierLabel, roleId: roleId || 'operations_chief', timestamp: new Date().toISOString() });
+      for (let i = 0; i < candidates.length; i++) {
+        const cand = candidates[i];
+        const timeoutMs = cand.thinkingLevel === 'HIGH' ? 35000 : 25000;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
           const upstream = await fetch(`${WORKER_GEMINI_API_BASE}/${cand.model}:streamGenerateContent?alt=sse`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey, 'User-Agent': 'aistudio-build' },
             body: buildPayload(cand),
+            signal: ctrl.signal,
           });
           if (!upstream.ok || !upstream.body) {
+            clearTimeout(timer);
             const errText = await upstream.text().catch(() => '');
-            lastErr = formatWorkerGeminiError(upstream.status, errText);
-            if (!streamedAnyChunk && (lastErr.status >= 500 || lastErr.code === 'MODEL_OVERLOADED')) continue;
+            lastErr = formatWorkerGeminiError(upstream.status, errText, isHydrogenLocked);
+            if (!streamedAnyChunk && (lastErr.status >= 500 || lastErr.code === 'MODEL_OVERLOADED')) {
+              if (i + 1 < candidates.length) await new Promise((r) => setTimeout(r, 450));
+              continue;
+            }
             sendEvent('error', lastErr);
             controller.close();
             return;
           }
+          sendEvent('meta', { model: cand.model, tierLabel: cand.tierLabel, roleId: roleId || 'operations_chief', timestamp: new Date().toISOString() });
           const reader = upstream.body.getReader();
           const decoder = new TextDecoder('utf-8');
           let buf = '';
           while (true) {
             const { value, done } = await reader.read();
             if (done) break;
+            clearTimeout(timer);
             buf += decoder.decode(value, { stream: true });
             buf = buf.replace(/\r\n/g, '\n');
             const blocks = buf.split('\n\n');
@@ -1157,6 +1214,7 @@ async function handleWorkerGeminiChat(request, env, url) {
               });
             }
           }
+          clearTimeout(timer);
           buf += decoder.decode();
           buf = buf.replace(/\r\n/g, '\n').trim();
           if (buf) {
@@ -1174,7 +1232,9 @@ async function handleWorkerGeminiChat(request, env, url) {
           }
           lastErr = { status: 502, code: 'EMPTY_RESPONSE', message: 'مدل Gemini پاسخ متنی برنگرداند.' };
         } catch (err) {
-          lastErr = formatWorkerGeminiError(502, err?.message || String(err));
+          clearTimeout(timer);
+          const isAbort = err?.name === 'AbortError';
+          lastErr = formatWorkerGeminiError(isAbort ? 503 : 502, isAbort ? 'UNAVAILABLE timeout' : (err?.message || String(err)), isHydrogenLocked);
           if (streamedAnyChunk) {
             sendEvent('error', lastErr);
             controller.close();
