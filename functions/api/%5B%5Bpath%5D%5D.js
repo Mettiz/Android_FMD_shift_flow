@@ -726,6 +726,7 @@ const PAGES_INTERACTIVE_ACTION_PROTOCOL = `
   "notes": "خلاصه ملاحظات رعایت‌شده",
   "constraints": [
     { "personName": "نام دقیق از لیست پرسنل", "type": "present_on_days", "weekdays": ["شنبه", "یک‌شنبه"] },
+    { "personName": "نام دقیق", "type": "no_night_on_days", "weekdays": ["شنبه", "سه‌شنبه"], "startDay": 1, "endDay": 15 },
     { "personName": "نام دقیق", "type": "unavailable_dates", "daysOfMonth": [5, 6] }
   ],
   "explicitDayOverrides": [
@@ -734,6 +735,7 @@ const PAGES_INTERACTIVE_ACTION_PROTOCOL = `
 }
 \`\`\`
 - مقادیر مجاز \`type\` در \`constraints\`: \`present_on_days\`, \`auxiliary_role\`, \`auxiliary_day_role\`, \`auxiliary_night_on_days\`, \`auxiliary_day_on_days\`, \`no_night_on_days\`, \`no_shift_on_days\`, \`force_day_on_days\`, \`force_night_on_days\`, \`unavailable_dates\`.
+- فیلدهای اختیاری \`startDay\` و \`endDay\` (عدد صحیح ۱ تا ۳۱) برای محدود کردن بازه اجرای شرط (مثلاً «دو هفته اول» => \`"startDay": 1, "endDay": 15\` یا «نیمه دوم ماه» => \`"startDay": 16, "endDay": 31\`).
 - نام روزهای هفته فقط از میان: \`["شنبه", "یک‌شنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنج‌شنبه", "جمعه"]\`.
 
 ۲) ویرایش، جابه‌جایی یا اصلاح شیفت‌های روزهای مشخص در هر ماه (\`apply_shift_changes\`):
@@ -796,8 +798,10 @@ const PAGES_INTERACTIVE_ACTION_PROTOCOL = `
 \`\`\`
 - مقادیر مجاز \`kind\` در \`manage_workspace\`: \`add_personnel\`, \`toggle_personnel_active\`, \`set_personnel_roles\`, \`remove_personnel\`, \`approve_swap\`, \`reject_swap\`, \`unlock_month\`, \`lock_month\`, \`set_published_range\`, \`clear_published_range\`.
 
-۶) قوانین احتیاطی:
+۶) قوانین احتیاطی و بهینه‌سازی چیدمان:
 - تاریخ‌ها در JSON حتماً با ارقام انگلیسی \`YYYY/MM/DD\` و نام افراد دقیقاً مطابق فهرست پرسنل باشد.
+- از ایجاد شیفت شب یک‌شب‌درمیان (مثلاً شب‌های ۵ و ۷)، دو شب پیاپی، یا ۳ روز کاری متوالی بدون استراحت اکیداً پرهیز شود و شیفت‌های تعطیل رسمی، پنج‌شنبه‌ها و جمعه‌ها به صورت عادلانه بین پرسنل تقسیم شوند.
+- **سطح مهارت و صلاحیت شیفت**: اگر فردی در فهرست پرسنل دارای سطح مهارت «تکنسین تولید» یا «کارشناس جدیدالورود (آموزش)» باشد، نباید در روزهای دارای عملیات تخصصی (کشت سلول، تلقیح ویروس، غیرفعال‌سازی، داون‌استریم یا روزهای نیازمند کارشناس تخصصی) بدون حضور یک کارشناس متخصص (به عنوان شیفت اصلی یا کمکی متخصص) به‌تنهایی در شیفت روز یا شب قرار بگیرد.
 - در پرسش‌های صرفاً خواندنی/اطلاعی بلوک \`shiftflow-action\` صادر نکنید.
 - هرگز ادعا نکنید تغییر بدون تایید مدیر ذخیره شده است؛ یادآوری کنید کارت تایید مدیر در زیر پیام آماده اجراست.`;
 

@@ -31,7 +31,9 @@ import {
   History,
   RotateCcw,
   Cloud,
-  RefreshCw
+  RefreshCw,
+  Lock,
+  Unlock
 } from 'lucide-react';
 import { AppData, Personnel, ShiftEntry } from '../types';
 import { 
@@ -45,7 +47,12 @@ import {
 } from '../utils/customFormatHandler';
 import { parsePdfSchedule } from '../utils/pdfParser';
 import { OfficialSchedulePdfModal } from './OfficialSchedulePdfModal';
-import { toPersianDigits } from '../utils/persianDate';
+import { computeAdminPayrollSummary } from '../utils/fairnessAnalytics';
+import {
+  getAvailablePayrollMonthsFromDates,
+  getPayrollMonthRange,
+  toPersianDigits,
+} from '../utils/persianDate';
 import { downloadProcessExcelTemplate } from '../utils/processExcelHandler';
 import {
   CloudRosterState,
@@ -110,6 +117,8 @@ interface DataManagementProps {
   onUpdateVessels?: (vessels: string[]) => void;
   availableStrains?: string[];
   onUpdateStrains?: (strains: string[]) => void;
+  onTogglePayrollLock?: (payrollKey: string) => void;
+  isOwner?: boolean;
 }
 
 export const DataManagement: React.FC<DataManagementProps> = ({ 
@@ -124,7 +133,9 @@ export const DataManagement: React.FC<DataManagementProps> = ({
   availableVessels,
   onUpdateVessels,
   availableStrains,
-  onUpdateStrains
+  onUpdateStrains,
+  onTogglePayrollLock,
+  isOwner = false
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const excelInputRef = useRef<HTMLInputElement>(null);
@@ -299,11 +310,36 @@ export const DataManagement: React.FC<DataManagementProps> = ({
     return mKey;
   };
 
+  const availablePayrollMonths = useMemo(
+    () => getAvailablePayrollMonthsFromDates(allDates),
+    [allDates]
+  );
+
+  const lockedPayrollMonths = currentData.lockedPayrollMonths || [];
+
   // Export Filter Controls with Granular Day/Month/Year
-  const [exportFilterMode, setExportFilterMode] = useState<'custom' | 'month' | 'all'>('custom');
+  const [exportFilterMode, setExportFilterMode] = useState<'payroll' | 'custom' | 'month' | 'all'>('payroll');
   const [exportMonth, setExportMonth] = useState<string>(() => {
     return availableMonths.length > 0 ? availableMonths[0] : '';
   });
+  const [exportPayrollMonth, setExportPayrollMonth] = useState<string>(() => {
+    return availablePayrollMonths.length > 0
+      ? availablePayrollMonths[availablePayrollMonths.length - 1].key
+      : '';
+  });
+  const [includeExcelAdminSummary, setIncludeExcelAdminSummary] = useState<boolean>(true);
+
+  useEffect(() => {
+    if (availablePayrollMonths.length > 0 && !availablePayrollMonths.some(p => p.key === exportPayrollMonth)) {
+      setExportPayrollMonth(availablePayrollMonths[availablePayrollMonths.length - 1].key);
+    }
+  }, [availablePayrollMonths, exportPayrollMonth]);
+
+  const activePayrollInfo = useMemo(() => {
+    if (!exportPayrollMonth) return null;
+    const [py, pm] = exportPayrollMonth.split('/');
+    return getPayrollMonthRange(Number(py), pm);
+  }, [exportPayrollMonth]);
 
   const [fromParts, setFromParts] = useState<{ year: string; month: string; day: string }>(() => {
     const p = (minDate || '1405/05/26').split('/');
@@ -352,6 +388,12 @@ export const DataManagement: React.FC<DataManagementProps> = ({
     if (exportFilterMode === 'all') {
       return currentData.schedule;
     }
+    if (exportFilterMode === 'payroll') {
+      if (!activePayrollInfo) return currentData.schedule;
+      return currentData.schedule.filter(
+        (s) => s.date >= activePayrollInfo.startDate && s.date <= activePayrollInfo.endDate
+      );
+    }
     if (exportFilterMode === 'month') {
       return exportMonth 
         ? currentData.schedule.filter(s => s.date.startsWith(exportMonth))
@@ -365,12 +407,15 @@ export const DataManagement: React.FC<DataManagementProps> = ({
       });
     }
     return currentData.schedule;
-  }, [currentData.schedule, exportFilterMode, exportMonth, exportStartDate, exportEndDate]);
+  }, [currentData.schedule, exportFilterMode, activePayrollInfo, exportMonth, exportStartDate, exportEndDate]);
 
   // Title label for export
   const exportTitleLabel = useMemo(() => {
     if (exportFilterMode === 'all') {
       return 'کل دوره';
+    }
+    if (exportFilterMode === 'payroll' && activePayrollInfo) {
+      return activePayrollInfo.shortLabel;
     }
     if (exportFilterMode === 'month') {
       return exportMonth ? (monthNamesMap[exportMonth.split('/')[1]] || 'شیفت') : 'کل دوره';
@@ -381,7 +426,7 @@ export const DataManagement: React.FC<DataManagementProps> = ({
       return s && e ? `از ${s} الی ${e}` : 'بازه انتخابی';
     }
     return 'برنامه شیفت';
-  }, [exportFilterMode, exportMonth, exportStartDate, exportEndDate, minDate, maxDate]);
+  }, [exportFilterMode, activePayrollInfo, exportMonth, exportStartDate, exportEndDate, minDate, maxDate]);
 
   // --- Export Excel (Official Format) ---
   const handleExportExcelFormat = () => {
@@ -391,7 +436,15 @@ export const DataManagement: React.FC<DataManagementProps> = ({
         return;
       }
 
-      const filename = exportScheduleToExcelFormat(exportTargetSchedule, exportTitleLabel);
+      const summaryRows = includeExcelAdminSummary
+        ? computeAdminPayrollSummary(exportTargetSchedule, currentData.personnel)
+        : undefined;
+      const filename = exportScheduleToExcelFormat(
+        exportTargetSchedule,
+        exportTitleLabel,
+        true,
+        summaryRows
+      );
       setStatusMessage({
         type: 'success',
         text: `فایل اکسل رسمی بازه انتخابی با موفقیت دانلود شد: ${filename}`
@@ -777,7 +830,18 @@ export const DataManagement: React.FC<DataManagementProps> = ({
                 </span>
 
                 {/* Filter Mode Selector */}
-                <div className="flex items-center gap-1 bg-white p-0.5 rounded-lg border border-slate-200">
+                <div className="flex flex-wrap items-center gap-1 bg-white p-0.5 rounded-lg border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setExportFilterMode('payroll')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                      exportFilterMode === 'payroll'
+                        ? 'bg-emerald-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    ماه مالی (۲۶ تا ۲۵)
+                  </button>
                   <button
                     type="button"
                     onClick={() => setExportFilterMode('custom')}
@@ -813,6 +877,71 @@ export const DataManagement: React.FC<DataManagementProps> = ({
                   </button>
                 </div>
               </div>
+
+              {/* 1-Click Payroll Month Selector (26th to 25th) */}
+              {exportFilterMode === 'payroll' && (
+                <div className="pt-1 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex-1 min-w-[220px] flex items-center gap-2 bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs">
+                      <Calendar size={14} className="text-emerald-600 shrink-0" />
+                      <span className="font-bold text-slate-500 whitespace-nowrap">انتخاب ماه مالی:</span>
+                      <select
+                        value={exportPayrollMonth}
+                        onChange={(e) => setExportPayrollMonth(e.target.value)}
+                        className="w-full font-bold text-slate-800 bg-transparent outline-none cursor-pointer"
+                      >
+                        {availablePayrollMonths.map((pm) => (
+                          <option key={pm.key} value={pm.key}>
+                            {pm.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {activePayrollInfo && isOwner && onTogglePayrollLock && (
+                      <button
+                        type="button"
+                        onClick={() => onTogglePayrollLock(activePayrollInfo.key)}
+                        className={`px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                          lockedPayrollMonths.includes(activePayrollInfo.key)
+                            ? 'bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100'
+                            : 'bg-white border-slate-300 text-slate-700 hover:border-emerald-400 hover:text-emerald-800'
+                        }`}
+                        title="قفل کردن بازه ۲۶ تا ۲۵ پس از ارسال گزارش به واحد اداری جهت جلوگیری از تغییر ناخواسته"
+                      >
+                        {lockedPayrollMonths.includes(activePayrollInfo.key) ? (
+                          <>
+                            <Lock size={13} className="text-rose-600" />
+                            <span>ارسال‌شده به اداری (قفل باز شود؟)</span>
+                          </>
+                        ) : (
+                          <>
+                            <Unlock size={13} className="text-emerald-600" />
+                            <span>قفل ماه مالی پس از ارسال به اداری</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                  {lockedPayrollMonths.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+                      <span className="font-bold text-slate-500">ماه‌های مالی قفل‌شده:</span>
+                      {lockedPayrollMonths.map((pk) => {
+                        const [py, pm] = pk.split('/');
+                        const info = getPayrollMonthRange(Number(py), pm);
+                        return (
+                          <span
+                            key={pk}
+                            className="inline-flex items-center gap-1 bg-rose-50 text-rose-800 border border-rose-200 px-2 py-0.5 rounded-md font-bold"
+                          >
+                            <Lock size={10} />
+                            <span>مالی {info.monthName} {toPersianDigits(info.year)}</span>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Custom Date Range Inputs with Separated Day / Month / Year */}
               {exportFilterMode === 'custom' && (
@@ -933,9 +1062,18 @@ export const DataManagement: React.FC<DataManagementProps> = ({
                       فرمت استاندارد
                     </span>
                   </div>
-                  <p className="text-[11px] text-slate-600 leading-relaxed mb-3">
+                  <p className="text-[11px] text-slate-600 leading-relaxed mb-2.5">
                     دانلود فایل اکسل شامل بازه انتخابی با سربرگ عنوان، تاریخ، روز، شیفت روز و شیفت شب
                   </p>
+                  <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer select-none mb-2">
+                    <input
+                      type="checkbox"
+                      checked={includeExcelAdminSummary}
+                      onChange={(e) => setIncludeExcelAdminSummary(e.target.checked)}
+                      className="accent-emerald-600 rounded"
+                    />
+                    <span>شامل برگه «خلاصه کارکرد اداری»</span>
+                  </label>
                 </div>
 
                 <button
@@ -1470,10 +1608,15 @@ export const DataManagement: React.FC<DataManagementProps> = ({
         isOpen={isPdfModalOpen}
         onClose={() => setIsPdfModalOpen(false)}
         schedule={currentData.schedule}
+        personnelList={currentData.personnel}
         initialFilterMode={exportFilterMode}
         initialStartDate={exportStartDate}
         initialEndDate={exportEndDate}
         initialMonth={exportMonth}
+        initialPayrollMonth={exportPayrollMonth}
+        lockedPayrollMonths={lockedPayrollMonths}
+        onTogglePayrollLock={onTogglePayrollLock}
+        isOwner={isOwner}
       />
     </div>
   );

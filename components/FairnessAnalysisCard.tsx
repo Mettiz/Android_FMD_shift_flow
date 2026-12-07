@@ -158,8 +158,9 @@ export const FairnessAnalysisCard: React.FC<FairnessAnalysisCardProps> = ({
       metricMode,
       includeHolidayWeight: metricMode === 'weighted' && includeHolidayWeight,
       activeYear,
+      usePayrollCycle: timeframe === 'payroll_month',
     });
-  }, [effectiveFullSchedule, fairnessReport, shiftWorkers, metricMode, includeHolidayWeight, activeYear]);
+  }, [effectiveFullSchedule, fairnessReport, shiftWorkers, metricMode, includeHolidayWeight, activeYear, timeframe]);
 
   if (!fairnessReport) {
     return null;
@@ -469,6 +470,7 @@ export const FairnessAnalysisCard: React.FC<FairnessAnalysisCardProps> = ({
                   {(
                     [
                       { id: 'current_month', label: 'ماه جاری' },
+                      { id: 'payroll_month', label: 'ماه مالی (۲۶ تا ۲۵)' },
                       { id: 'last_3_months', label: '۳ ماه اخیر' },
                       { id: 'full_year', label: 'کل سال' },
                     ] as Array<{ id: FairnessTimeframe; label: string }>
@@ -970,7 +972,9 @@ export const FairnessAnalysisCard: React.FC<FairnessAnalysisCardProps> = ({
             <div className="bg-slate-50/60 border border-slate-200/90 rounded-2xl p-3 sm:p-4 space-y-3">
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <span className="text-xs font-black text-slate-800">
-                  روند تغییر بار کاری کارشناسان در ماه‌های مختلف ({unitLabel})
+                  {timeframe === 'payroll_month'
+                    ? `روند تغییر بار کاری کارشناسان در دوره‌های مالی ۲۶ تا ۲۵ (${unitLabel})`
+                    : `روند تغییر بار کاری کارشناسان در ماه‌های مختلف (${unitLabel})`}
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {metrics.map((m) => {

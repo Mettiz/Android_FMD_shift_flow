@@ -1,4 +1,4 @@
-import { OFFICIAL_HOLIDAYS } from '../constants';
+import { OFFICIAL_HOLIDAYS, SKILL_LEVEL_LABELS, SPECIALIZED_PROCESS_CATEGORIES } from '../constants';
 import {
   DailyProcessMap,
   Personnel,
@@ -154,7 +154,10 @@ export function buildLiveScheduleContext(params: {
             const roleLabels = p.roles
               .map((r) => (r === 'Shift' ? 'کارشناس شیفت' : 'سرپرست آنکال'))
               .join(' + ');
-            return `- ${p.name} | نقش: ${roleLabels || 'نامشخص'} | وضعیت: ${
+            const skillTag = p.roles.includes('Shift')
+              ? ` | سطح مهارت: ${SKILL_LEVEL_LABELS[p.skillLevel || 'specialist']}`
+              : '';
+            return `- ${p.name} | نقش: ${roleLabels || 'نامشخص'}${skillTag} | وضعیت: ${
               p.isActive ? 'فعال' : 'غیرفعال'
             }`;
           })
@@ -330,6 +333,9 @@ export function buildLiveScheduleContext(params: {
       for (const task of tasks) {
         const metaParts: string[] = [];
         if (task.category) metaParts.push(PROCESS_CATEGORY_FA[task.category] || task.category);
+        if (task.category && SPECIALIZED_PROCESS_CATEGORIES.includes(task.category)) {
+          metaParts.push('عملیات تخصصی — نیازمند کارشناس متخصص');
+        }
         if (task.vessel) metaParts.push(`مخزن: ${task.vessel}`);
         if (task.strain) metaParts.push(`سویه: ${task.strain}`);
         if (task.phase) metaParts.push(`فاز: ${task.phase}`);

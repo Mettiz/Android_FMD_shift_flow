@@ -12,11 +12,11 @@ import { DataManagement } from './components/DataManagement';
 import { ProcessSettings } from './components/ProcessSettings';
 import { PWAInstallButton, UserSettingsButton, OfflineIndicator } from './components/AndroidAppModal';
 import { ShiftSwapButton, SwapActionResult } from './components/ShiftSwapModal';
-import { SCHEDULE_DATA, INITIAL_PERSONNEL } from './constants';
+import { SCHEDULE_DATA, INITIAL_PERSONNEL, SKILL_LEVEL_LABELS } from './constants';
 import { INITIAL_STAFF, generateNextMonth, getDaysInPersianMonth, validateSwap } from './utils/scheduler';
-import { ShiftEntry, Personnel, AppData, PublishedRange, DailyProcessMap, ProcessDefinition, ShiftSwapRequest, FairnessBalancingAction } from './types';
+import { ShiftEntry, Personnel, AppData, PublishedRange, DailyProcessMap, ProcessDefinition, ShiftSwapRequest, FairnessBalancingAction, PinnedShiftSlot, SkillLevel } from './types';
 import { Settings, Plus, Trash2, Save, ArrowUp, ArrowDown, UserCog, Users, ArrowRightLeft, AlertCircle, AlertTriangle, CheckCircle2, Edit, Calendar as CalendarIcon, List, Table as TableIcon, Check, Lock, X, KeyRound, CalendarPlus, Crown, LogOut, ShieldCheck, Palette, Cloud, CloudUpload, Wifi, RefreshCw, UserPlus, Sun, Moon, Sparkles, FlaskConical, Server, SlidersHorizontal } from 'lucide-react';
-import { getTodayPersianParts, getDayNameForJalali, toPersianDigits, getNextJalaliDate } from './utils/persianDate';
+import { getTodayPersianParts, getDayNameForJalali, toPersianDigits, getNextJalaliDate, getPayrollMonthKeyForDate, getPayrollMonthRange } from './utils/persianDate';
 import { getNextPersonnelColor, getPersonColor, ensureUniquePersonnelColors, upgradeToVibrantPersonnel } from './utils/personnelColors';
 import { subscribeToCloudRoster, saveCloudRoster, resetCloudRoster, subscribeSyncStatus, SyncStatusDetails, getSyncApiBase, setLocalScheduleFingerprint, fetchLatestCloudRosterNow, CloudRosterState, getScheduleHash, LEGACY_STALE_SCHEDULE_HASH, hasPendingCloudSync } from './utils/firebase';
 import { unifyPersonnelAndShifts } from './utils/customFormatHandler';
@@ -52,7 +52,9 @@ const STORAGE_KEYS = {
   SHOW_PROCESS_SCHEDULE: 'shiftflow_show_process_schedule_v2',
   SWAP_REQUESTS: 'shiftflow_swap_requests_v1',
   SETTINGS_SUBTAB: 'shiftflow_settings_subtab_v2',
-  UPDATED_AT: 'shiftflow_updated_at'
+  UPDATED_AT: 'shiftflow_updated_at',
+  PINNED_SLOTS: 'shiftflow_pinned_slots_v1',
+  LOCKED_PAYROLL: 'shiftflow_locked_payroll_v1'
 };
 
 const App: React.FC = () => {
@@ -201,6 +203,15 @@ const App: React.FC = () => {
     }
   }); // Format: YYYY/MM
 
+  const [lockedPayrollMonths, setLockedPayrollMonths] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.LOCKED_PAYROLL);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  }); // Format: YYYY/MM (e.g. "1405/10" locks 1405/09/26 .. 1405/10/25)
+
   // --- OWNER & AUTHENTICATION STATE ---
   const [adminPassword, setAdminPassword] = useState(() => {
       return localStorage.getItem(STORAGE_KEYS.PASSWORD) || '1234';
@@ -232,6 +243,33 @@ const App: React.FC = () => {
       return null;
     }
   });
+
+  // --- PINNED SHIFT CELLS FOR SMART OPTIMIZER ---
+  const [pinnedSlots, setPinnedSlots] = useState<PinnedShiftSlot[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.PINNED_SLOTS);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const handleTogglePinSlot = (date: string, shiftType: 'Day' | 'Night') => {
+    const parts = String(date || '').trim().split('/');
+    const normDate = parts.length === 3
+      ? `${parts[0]}/${parts[1].padStart(2, '0')}/${parts[2].padStart(2, '0')}`
+      : date;
+    setPinnedSlots((prev) => {
+      const exists = prev.some((p) => p.date === normDate && p.shiftType === shiftType);
+      const next = exists
+        ? prev.filter((p) => !(p.date === normDate && p.shiftType === shiftType))
+        : [...prev, { date: normDate, shiftType }];
+      try {
+        localStorage.setItem(STORAGE_KEYS.PINNED_SLOTS, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
 
   // --- DAILY BIOPROCESSES & BIOREACTOR TASKS STATE ---
   const [dailyProcesses, setDailyProcesses] = useState<DailyProcessMap>(() => {
@@ -319,6 +357,7 @@ const App: React.FC = () => {
   const scheduleRef = useRef<ShiftEntry[]>(schedule);
   const personnelListRef = useRef<Personnel[]>(personnelList);
   const unlockedMonthsRef = useRef<string[]>(unlockedMonths);
+  const lockedPayrollMonthsRef = useRef<string[]>(lockedPayrollMonths);
   const publishedRangeRef = useRef<PublishedRange | null>(publishedRange);
   const adminPasswordRef = useRef<string>(adminPassword);
   const dailyProcessesRef = useRef<DailyProcessMap>(dailyProcesses);
@@ -330,6 +369,7 @@ const App: React.FC = () => {
   useEffect(() => { scheduleRef.current = schedule; }, [schedule]);
   useEffect(() => { personnelListRef.current = personnelList; }, [personnelList]);
   useEffect(() => { unlockedMonthsRef.current = unlockedMonths; }, [unlockedMonths]);
+  useEffect(() => { lockedPayrollMonthsRef.current = lockedPayrollMonths; }, [lockedPayrollMonths]);
   useEffect(() => { publishedRangeRef.current = publishedRange; }, [publishedRange]);
   useEffect(() => { adminPasswordRef.current = adminPassword; }, [adminPassword]);
   useEffect(() => { dailyProcessesRef.current = dailyProcesses; }, [dailyProcesses]);
@@ -351,6 +391,7 @@ const App: React.FC = () => {
     const nextSchedule = overrides.schedule ?? scheduleRef.current;
     const nextPersonnel = overrides.personnelList ?? personnelListRef.current;
     const nextLocked = overrides.unlockedMonths ?? unlockedMonthsRef.current;
+    const nextLockedPayroll = overrides.lockedPayrollMonths ?? lockedPayrollMonthsRef.current;
     const nextPublished = overrides.publishedRange !== undefined ? overrides.publishedRange : publishedRangeRef.current;
     const nextPassword = overrides.adminPassword ?? adminPasswordRef.current;
     const nextDailyProcesses = overrides.dailyProcesses ?? dailyProcessesRef.current;
@@ -363,6 +404,7 @@ const App: React.FC = () => {
       localStorage.setItem(STORAGE_KEYS.SCHEDULE, JSON.stringify(nextSchedule));
       localStorage.setItem(STORAGE_KEYS.PERSONNEL, JSON.stringify(nextPersonnel));
       localStorage.setItem(STORAGE_KEYS.LOCKED, JSON.stringify(nextLocked));
+      localStorage.setItem(STORAGE_KEYS.LOCKED_PAYROLL, JSON.stringify(nextLockedPayroll));
       if (nextPublished && nextPublished.isActive) {
         localStorage.setItem(STORAGE_KEYS.PUBLISHED_RANGE, JSON.stringify(nextPublished));
       } else {
@@ -383,6 +425,7 @@ const App: React.FC = () => {
     schedule: overrides.schedule ?? scheduleRef.current,
     personnelList: overrides.personnelList ?? personnelListRef.current,
     unlockedMonths: overrides.unlockedMonths ?? unlockedMonthsRef.current,
+    lockedPayrollMonths: overrides.lockedPayrollMonths ?? lockedPayrollMonthsRef.current,
     publishedRange: overrides.publishedRange !== undefined ? overrides.publishedRange : publishedRangeRef.current,
     adminPassword: overrides.adminPassword ?? adminPasswordRef.current,
     dailyProcesses: overrides.dailyProcesses ?? dailyProcessesRef.current,
@@ -682,6 +725,10 @@ const App: React.FC = () => {
           unlockedMonthsRef.current = cloudData.unlockedMonths;
           setUnlockedMonths(cloudData.unlockedMonths);
         }
+        if (Array.isArray(cloudData.lockedPayrollMonths)) {
+          lockedPayrollMonthsRef.current = cloudData.lockedPayrollMonths;
+          setLockedPayrollMonths(cloudData.lockedPayrollMonths);
+        }
         if (cloudData.publishedRange !== undefined) {
           publishedRangeRef.current = cloudData.publishedRange;
           setPublishedRange(cloudData.publishedRange);
@@ -834,6 +881,15 @@ const App: React.FC = () => {
           setUnlockedMonths(cloudData.unlockedMonths);
           try {
             localStorage.setItem(STORAGE_KEYS.LOCKED, JSON.stringify(cloudData.unlockedMonths));
+          } catch (e) {
+            console.error('LocalStorage error', e);
+          }
+        }
+        if (Array.isArray(cloudData.lockedPayrollMonths)) {
+          lockedPayrollMonthsRef.current = cloudData.lockedPayrollMonths;
+          setLockedPayrollMonths(cloudData.lockedPayrollMonths);
+          try {
+            localStorage.setItem(STORAGE_KEYS.LOCKED_PAYROLL, JSON.stringify(cloudData.lockedPayrollMonths));
           } catch (e) {
             console.error('LocalStorage error', e);
           }
@@ -1363,6 +1419,23 @@ const App: React.FC = () => {
     }, 300);
   };
 
+  const handleSkillLevelChange = (name: string, skillLevel: SkillLevel) => {
+    hasUserEditedRef.current = true;
+    const updatedList = personnelListRef.current.map((p) =>
+      p.name === name ? { ...p, skillLevel } : p
+    );
+    personnelListRef.current = updatedList;
+    setPersonnelList(updatedList);
+    persistAllToLocalStorage({ personnelList: updatedList });
+    pushRosterChangeToCloud(
+      { personnelList: updatedList },
+      {
+        successMessage: `سطح مهارت ${name} به «${SKILL_LEVEL_LABELS[skillLevel]}» تغییر یافت و ذخیره شد.`,
+        successDurationMs: 3500,
+      }
+    );
+  };
+
   const handleRemovePersonnel = (name: string) => {
     hasUserEditedRef.current = true;
     hasUserEditedScheduleRef.current = true;
@@ -1635,6 +1708,23 @@ const App: React.FC = () => {
     onConfirm: () => void;
   } | null>(null);
 
+  const isDatePayrollLocked = (dateStr?: string): string | null => {
+    if (!dateStr) return null;
+    const pKey = getPayrollMonthKeyForDate(dateStr);
+    if (!pKey) return null;
+    return lockedPayrollMonthsRef.current.includes(pKey) ? pKey : null;
+  };
+
+  const notifyPayrollLockedBlock = (dateStr: string, payrollKey: string) => {
+    const [py, pm] = payrollKey.split('/');
+    const pInfo = getPayrollMonthRange(Number(py), pm);
+    setSaveNotice({
+      type: 'error',
+      message: `تاریخ ${toPersianDigits(dateStr)} داخل «${pInfo.label}» قفل شده (ارسال‌شده به اداری) و قابل ویرایش نیست.`
+    });
+    setTimeout(() => setSaveNotice(null), 5000);
+  };
+
   const handleUpdateShift = (
     id: number,
     field: 'dayShiftPerson' | 'nightShiftPerson' | 'onCallPerson',
@@ -1644,6 +1734,11 @@ const App: React.FC = () => {
     const prev = scheduleRef.current;
     const currentEntry = prev.find(item => item.id === id);
     if (!currentEntry) return;
+    const lockedKey = isDatePayrollLocked(currentEntry.date);
+    if (lockedKey) {
+      notifyPayrollLockedBlock(currentEntry.date, lockedKey);
+      return;
+    }
 
     if (!skipConflictCheck && (field === 'dayShiftPerson' || field === 'nightShiftPerson')) {
       const targetShiftType: 'Day' | 'Night' = field === 'dayShiftPerson' ? 'Day' : 'Night';
@@ -1712,6 +1807,22 @@ const App: React.FC = () => {
   };
 
   const handleApplyFairnessBalancing = (action: FairnessBalancingAction) => {
+    const currentEntries = scheduleRef.current;
+    const sourceEntry = currentEntries.find((e) => e.id === action.sourceEntryId);
+    const targetEntry = action.targetEntryId
+      ? currentEntries.find((e) => e.id === action.targetEntryId)
+      : undefined;
+    const sourceLocked = isDatePayrollLocked(sourceEntry?.date);
+    if (sourceLocked && sourceEntry) {
+      notifyPayrollLockedBlock(sourceEntry.date, sourceLocked);
+      return;
+    }
+    const targetLocked = isDatePayrollLocked(targetEntry?.date);
+    if (targetLocked && targetEntry) {
+      notifyPayrollLockedBlock(targetEntry.date, targetLocked);
+      return;
+    }
+
     const executeApply = () => {
       hasUserEditedRef.current = true;
       hasUserEditedScheduleRef.current = true;
@@ -1937,6 +2048,13 @@ const App: React.FC = () => {
     if (!personName) return;
     const prev = scheduleRef.current;
     const currentEntry = prev.find(item => item.id === id);
+    if (currentEntry?.date) {
+      const lockedKey = isDatePayrollLocked(currentEntry.date);
+      if (lockedKey) {
+        notifyPayrollLockedBlock(currentEntry.date, lockedKey);
+        return;
+      }
+    }
 
     if (!skipConflictCheck && currentEntry?.date) {
       const conflicts = checkAssignmentConflicts(prev, currentEntry.date, shiftType, personName, {
@@ -1995,6 +2113,14 @@ const App: React.FC = () => {
 
   const handleRemoveExtraPerson = (id: number, shiftType: 'Day' | 'Night', personName: string) => {
     const prev = scheduleRef.current;
+    const targetEntry = prev.find(item => item.id === id);
+    if (targetEntry?.date) {
+      const lockedKey = isDatePayrollLocked(targetEntry.date);
+      if (lockedKey) {
+        notifyPayrollLockedBlock(targetEntry.date, lockedKey);
+        return;
+      }
+    }
     const newSched = prev.map(item => {
       if (item.id === id) {
         if (shiftType === 'Day') {
@@ -2022,6 +2148,13 @@ const App: React.FC = () => {
     if (!newPerson) return;
     const prev = scheduleRef.current;
     const currentEntry = prev.find(item => item.id === id);
+    if (currentEntry?.date) {
+      const lockedKey = isDatePayrollLocked(currentEntry.date);
+      if (lockedKey) {
+        notifyPayrollLockedBlock(currentEntry.date, lockedKey);
+        return;
+      }
+    }
 
     if (!skipConflictCheck && currentEntry?.date) {
       const conflicts = checkAssignmentConflicts(prev, currentEntry.date, shiftType, newPerson, {
@@ -2077,6 +2210,14 @@ const App: React.FC = () => {
 
   const handleToggleHoliday = (id: number) => {
     const prev = scheduleRef.current;
+    const targetEntry = prev.find(item => item.id === id);
+    if (targetEntry?.date) {
+      const lockedKey = isDatePayrollLocked(targetEntry.date);
+      if (lockedKey) {
+        notifyPayrollLockedBlock(targetEntry.date, lockedKey);
+        return;
+      }
+    }
     const newSched = prev.map(item => 
       item.id === id ? { ...item, isHoliday: !item.isHoliday } : item
     );
@@ -2123,6 +2264,39 @@ const App: React.FC = () => {
       }
   };
 
+  const handleTogglePayrollLock = (payrollKey: string) => {
+    if (!isOwnerRef.current) return;
+    hasUserEditedRef.current = true;
+    const [py, pm] = payrollKey.split('/');
+    const pInfo = getPayrollMonthRange(Number(py), pm);
+    const prev = lockedPayrollMonthsRef.current;
+    const wasLocked = prev.includes(payrollKey);
+    const next = wasLocked
+      ? prev.filter((k) => k !== payrollKey)
+      : [...prev, payrollKey].sort();
+
+    lockedPayrollMonthsRef.current = next;
+    setLockedPayrollMonths(next);
+    persistAllToLocalStorage({ lockedPayrollMonths: next });
+    setSaveNotice({
+      type: 'success',
+      message: wasLocked
+        ? `قفل «${pInfo.label}» باز شد؛ ویرایش شیفت‌های این بازه دوباره امکان‌پذیر است.`
+        : `«${pInfo.label}» قفل شد؛ شیفت‌های ارسال‌شده به واحد اداری در برابر تغییر محافظت می‌شوند.`
+    });
+    setTimeout(() => setSaveNotice(null), 5000);
+
+    if (!isStagingPreviewRef.current && !isResettingRef.current) {
+      setSyncStatus('syncing');
+      saveCloudRoster(buildCloudRosterSnapshot({ lockedPayrollMonths: next }))
+        .then(() => setSyncStatus('synced'))
+        .catch((e) => {
+          console.error(e);
+          setSyncStatus('offline');
+        });
+    }
+  };
+
   const executeSmartMonthRegenerate = () => {
       const monthCode = currentMonth.code;
       const monthLabel = `${currentMonth.name} ${toPersianDigits(currentYear)}`;
@@ -2165,6 +2339,37 @@ const App: React.FC = () => {
 
   const handleRegenerate = () => {
       setIsUpdateScheduleModalOpen(true);
+  };
+
+  const handleApplySmartMonthSchedule = (
+    targetYear: number,
+    targetMonthCode: string,
+    nextMonthEntries: ShiftEntry[]
+  ) => {
+    if (!isOwnerRef.current) return;
+    const prefix = `${targetYear}/${targetMonthCode}`;
+    const prev = scheduleRef.current;
+    const prevByDate = new Map(prev.map((s) => [s.date, s]));
+    const guardedEntries = nextMonthEntries.map((entry) => {
+      if (isDatePayrollLocked(entry.date)) {
+        return prevByDate.get(entry.date) || entry;
+      }
+      return entry;
+    });
+    const otherMonths = prev.filter((s) => !s.date.startsWith(prefix));
+    const mergedSchedule = [...otherMonths, ...guardedEntries].sort((a, b) =>
+      a.date.localeCompare(b.date)
+    );
+    const mName = MONTHS.find((m) => m.code === targetMonthCode)?.name || targetMonthCode;
+    dispatchScheduleChangeNotifications(prev, mergedSchedule, {
+      personnelList: personnelListRef.current,
+      isOwner: isOwnerRef.current,
+    });
+    setSchedule(mergedSchedule);
+    syncUpdatedSchedule(
+      mergedSchedule,
+      `برنامه بهینه‌شده ${mName} ${toPersianDigits(targetYear)} با موفقیت روی جدول اعمال و در سرور ابری ذخیره شد.`
+    );
   };
 
   const handleApplyAiGeneratedMonth = (
@@ -2412,6 +2617,7 @@ const App: React.FC = () => {
       const targetSchedule = data.schedule ? unifiedShifts : scheduleRef.current;
       const targetPersonnel = incomingStaff.length > 0 ? unifiedPersonnel : personnelListRef.current;
       const targetLocked = data.lockedMonths || unlockedMonthsRef.current;
+      const targetLockedPayroll = data.lockedPayrollMonths || lockedPayrollMonthsRef.current;
       const targetDailyProcesses = data.dailyProcesses || dailyProcessesRef.current;
       const targetProcessDefs = data.processDefinitions || processDefinitionsRef.current;
       const targetPublishedRange = data.publishedRange !== undefined ? data.publishedRange : publishedRangeRef.current;
@@ -2429,6 +2635,10 @@ const App: React.FC = () => {
       if (data.lockedMonths) {
         unlockedMonthsRef.current = data.lockedMonths;
         setUnlockedMonths(data.lockedMonths);
+      }
+      if (data.lockedPayrollMonths) {
+        lockedPayrollMonthsRef.current = data.lockedPayrollMonths;
+        setLockedPayrollMonths(data.lockedPayrollMonths);
       }
       if (data.publishedRange !== undefined) {
         publishedRangeRef.current = data.publishedRange;
@@ -2464,6 +2674,7 @@ const App: React.FC = () => {
           schedule: targetSchedule,
           personnelList: targetPersonnel,
           unlockedMonths: targetLocked,
+          lockedPayrollMonths: targetLockedPayroll,
           publishedRange: targetPublishedRange,
           dailyProcesses: targetDailyProcesses,
           processDefinitions: targetProcessDefs,
@@ -2487,6 +2698,7 @@ const App: React.FC = () => {
       const restoredSchedule = Array.isArray(cloudData.schedule) ? cloudData.schedule : scheduleRef.current;
       const restoredPersonnel = Array.isArray(cloudData.personnelList) ? cloudData.personnelList : personnelListRef.current;
       const restoredLocked = Array.isArray(cloudData.unlockedMonths) ? cloudData.unlockedMonths : unlockedMonthsRef.current;
+      const restoredLockedPayroll = Array.isArray(cloudData.lockedPayrollMonths) ? cloudData.lockedPayrollMonths : lockedPayrollMonthsRef.current;
       const restoredPublishedRange = cloudData.publishedRange !== undefined ? cloudData.publishedRange : publishedRangeRef.current;
       const restoredDailyProcesses = cloudData.dailyProcesses || dailyProcessesRef.current;
       const restoredProcessDefs = cloudData.processDefinitions || processDefinitionsRef.current;
@@ -2499,6 +2711,8 @@ const App: React.FC = () => {
       setPersonnelList(restoredPersonnel);
       unlockedMonthsRef.current = restoredLocked;
       setUnlockedMonths(restoredLocked);
+      lockedPayrollMonthsRef.current = restoredLockedPayroll;
+      setLockedPayrollMonths(restoredLockedPayroll);
       publishedRangeRef.current = restoredPublishedRange;
       setPublishedRange(restoredPublishedRange);
       dailyProcessesRef.current = restoredDailyProcesses;
@@ -2512,6 +2726,7 @@ const App: React.FC = () => {
         schedule: restoredSchedule,
         personnelList: restoredPersonnel,
         unlockedMonths: restoredLocked,
+        lockedPayrollMonths: restoredLockedPayroll,
         publishedRange: restoredPublishedRange,
         dailyProcesses: restoredDailyProcesses,
         processDefinitions: restoredProcessDefs,
@@ -2559,6 +2774,7 @@ const App: React.FC = () => {
               scheduleRef.current = SCHEDULE_DATA;
               personnelListRef.current = INITIAL_STAFF;
               unlockedMonthsRef.current = [];
+              lockedPayrollMonthsRef.current = [];
               publishedRangeRef.current = null;
               adminPasswordRef.current = '1234';
               dailyProcessesRef.current = defaultDaily;
@@ -2569,6 +2785,7 @@ const App: React.FC = () => {
               setSchedule(SCHEDULE_DATA);
               setPersonnelList(INITIAL_STAFF);
               setUnlockedMonths([]);
+              setLockedPayrollMonths([]);
               setPublishedRange(null);
               setAdminPassword('1234');
               setDailyProcesses(defaultDaily);
@@ -2581,6 +2798,7 @@ const App: React.FC = () => {
                   schedule: SCHEDULE_DATA,
                   personnelList: INITIAL_STAFF,
                   unlockedMonths: [],
+                  lockedPayrollMonths: [],
                   publishedRange: null,
                   adminPassword: '1234',
                   dailyProcesses: defaultDaily,
@@ -3047,6 +3265,8 @@ const App: React.FC = () => {
             onReplaceExtraPerson={handleReplaceExtraPerson}
             isLocked={isCurrentMonthLocked}
             onToggleLock={handleToggleLock}
+            lockedPayrollMonths={lockedPayrollMonths}
+            onTogglePayrollLock={handleTogglePayrollLock}
             onRegenerate={handleRegenerate}
             onNavigateToToday={handleNavigateToToday}
             isOwner={isOwner}
@@ -3060,6 +3280,9 @@ const App: React.FC = () => {
             showProcessSchedule={showProcessSchedule}
             onApplyFairnessBalancing={handleApplyFairnessBalancing}
             onAnalyzeFairnessWithAI={handleAnalyzeFairnessWithAI}
+            onApplySmartMonthSchedule={handleApplySmartMonthSchedule}
+            pinnedSlots={pinnedSlots}
+            onTogglePinSlot={handleTogglePinSlot}
           />
         ) : (
           <div className="relative min-h-[80vh]">
@@ -3307,11 +3530,13 @@ const App: React.FC = () => {
                 </div>
 
                         <DataManagement 
-                    currentData={{ schedule, personnel: personnelList, lockedMonths: unlockedMonths, publishedRange, dailyProcesses, processDefinitions, showProcessSchedule }} 
+                    currentData={{ schedule, personnel: personnelList, lockedMonths: unlockedMonths, lockedPayrollMonths, publishedRange, dailyProcesses, processDefinitions, showProcessSchedule }} 
                     onImport={handleImport}
                     onCloudRestore={handleCloudRestore}
                     onStagePreview={handleStagePreview}
                     onReset={handleReset}
+                    onTogglePayrollLock={handleTogglePayrollLock}
+                    isOwner={isOwner}
                 />
                     </div>
                 )}
@@ -3370,8 +3595,8 @@ const App: React.FC = () => {
                         {/* List */}
                         <div className="space-y-2">
                             {personnelList.filter(p => p.roles.includes('Shift')).map((person) => (
-                                <div key={person.name} className="flex items-center justify-between p-3 bg-white border border-slate-100 rounded-xl hover:border-amber-200 hover:shadow-sm transition-all group relative">
-                                    <div className="flex items-center gap-3">
+                                <div key={person.name} className="flex flex-wrap items-center justify-between gap-2 p-3 bg-white border border-slate-100 rounded-xl hover:border-amber-200 hover:shadow-sm transition-all group relative">
+                                    <div className="flex items-center gap-3 min-w-0">
                                         <div className={`w-2 h-2 rounded-full ${person.isActive ? 'bg-emerald-500' : 'bg-slate-300'}`}></div>
                                         
                                         {/* Distinct Vibrant Color Indicator with direct customization */}
@@ -3392,34 +3617,46 @@ const App: React.FC = () => {
                                             {person.name}
                                         </span>
                                     </div>
-                                    <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                                        <button 
-                                            onClick={() => movePersonnel(person.name, 'up', 'Shift')}
-                                            className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded"
-                                            title="بالا"
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                        <select
+                                            value={person.skillLevel || 'specialist'}
+                                            onChange={(e) => handleSkillLevelChange(person.name, e.target.value as SkillLevel)}
+                                            className="h-8 bg-slate-50 border border-slate-200 rounded-lg px-2 text-xs font-semibold text-slate-700 cursor-pointer"
+                                            title="سطح مهارت و صلاحیت شیفت"
                                         >
-                                            <ArrowUp size={16} />
-                                        </button>
-                                        <button 
-                                            onClick={() => movePersonnel(person.name, 'down', 'Shift')}
-                                            className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded"
-                                            title="پایین"
-                                        >
-                                            <ArrowDown size={16} />
-                                        </button>
-                                        <div className="w-px h-4 bg-slate-200 mx-1"></div>
-                                        <button 
-                                            onClick={() => handleToggleActive(person.name)}
-                                            className="text-xs px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded"
-                                        >
-                                            {person.isActive ? 'غیرفعال' : 'فعال'}
-                                        </button>
-                                        <button 
-                                            onClick={() => handleRemovePersonnel(person.name)}
-                                            className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded"
-                                        >
-                                            <Trash2 size={16} />
-                                        </button>
+                                            <option value="specialist">{SKILL_LEVEL_LABELS.specialist}</option>
+                                            <option value="technician">{SKILL_LEVEL_LABELS.technician}</option>
+                                            <option value="trainee">{SKILL_LEVEL_LABELS.trainee}</option>
+                                        </select>
+                                        <div className="flex items-center gap-1.5 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                                            <button 
+                                                onClick={() => movePersonnel(person.name, 'up', 'Shift')}
+                                                className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded"
+                                                title="بالا"
+                                            >
+                                                <ArrowUp size={16} />
+                                            </button>
+                                            <button 
+                                                onClick={() => movePersonnel(person.name, 'down', 'Shift')}
+                                                className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded"
+                                                title="پایین"
+                                            >
+                                                <ArrowDown size={16} />
+                                            </button>
+                                            <div className="w-px h-4 bg-slate-200 mx-1"></div>
+                                            <button 
+                                                onClick={() => handleToggleActive(person.name)}
+                                                className="text-xs px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded"
+                                            >
+                                                {person.isActive ? 'غیرفعال' : 'فعال'}
+                                            </button>
+                                            <button 
+                                                onClick={() => handleRemovePersonnel(person.name)}
+                                                className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded"
+                                            >
+                                                <Trash2 size={16} />
+                                            </button>
+                                        </div>
                                     </div>
                                 </div>
                             ))}

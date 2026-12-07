@@ -39,6 +39,8 @@ export interface GeminiConstraintSpec {
   type: ConstraintType;
   weekdays?: string[];
   daysOfMonth?: number[];
+  startDay?: number;
+  endDay?: number;
 }
 
 export interface GeminiExplicitDayOverride {
@@ -495,7 +497,8 @@ export function simulateGenerateMonthAction(
   fullSchedule: ShiftEntry[],
   personnelList: Personnel[],
   fallbackYear: number,
-  fallbackMonthCode: string
+  fallbackMonthCode: string,
+  dailyProcesses?: DailyProcessMap
 ): SimulatedGenerateMonthResult {
   const targetYear = normalizeTargetYear(action.targetYear, fallbackYear);
   const targetMonthCode = normalizeTargetMonthCode(action.targetMonthCode, fallbackMonthCode);
@@ -520,6 +523,10 @@ export function simulateGenerateMonthAction(
 
       const weekdays = normalizeWeekdaysInput(spec.weekdays);
       const daysOfMonth = normalizeDaysOfMonthInput(spec.daysOfMonth);
+      const rawStart = spec.startDay !== undefined ? parseInt(toEnglishDigits(String(spec.startDay)), 10) : NaN;
+      const rawEnd = spec.endDay !== undefined ? parseInt(toEnglishDigits(String(spec.endDay)), 10) : NaN;
+      const startDay = Number.isFinite(rawStart) && rawStart >= 1 && rawStart <= 31 ? rawStart : undefined;
+      const endDay = Number.isFinite(rawEnd) && rawEnd >= 1 && rawEnd <= 31 ? rawEnd : undefined;
 
       if (rawType === 'unavailable_dates' && daysOfMonth.length === 0) {
         warnings.push(`برای مرخصی/عدم حضور «${resolvedName}» شماره روزهای ماه مشخص نشده است.`);
@@ -531,6 +538,8 @@ export function simulateGenerateMonthAction(
         type: rawType,
         ...(weekdays.length > 0 ? { weekdays } : {}),
         ...(daysOfMonth.length > 0 ? { daysOfMonth } : {}),
+        ...(startDay !== undefined ? { startDay } : {}),
+        ...(endDay !== undefined ? { endDay } : {}),
       };
 
       rules.push({
@@ -666,7 +675,10 @@ export function simulateGenerateMonthAction(
   const activeShiftWorkers = personnelList
     .filter((p) => p.isActive && p.roles.includes('Shift'))
     .map((p) => p.name);
-  const conflictScan = scanScheduleConflicts(mergedPreviewSchedule, evaluation.schedule);
+  const conflictScan = scanScheduleConflicts(mergedPreviewSchedule, evaluation.schedule, {
+    personnelList,
+    dailyProcesses,
+  });
   const fairness = computeFairnessReport({
     entries: evaluation.schedule,
     shiftWorkers: activeShiftWorkers,
@@ -702,7 +714,8 @@ export function simulateApplyShiftChangesAction(
   fullSchedule: ShiftEntry[],
   personnelList: Personnel[],
   activeYear: number,
-  activeMonthCode: string
+  activeMonthCode: string,
+  dailyProcesses?: DailyProcessMap
 ): SimulatedApplyChangesResult {
   const cloned = fullSchedule.map((entry) => ({
     ...entry,
@@ -942,8 +955,14 @@ export function simulateApplyShiftChangesAction(
     normalizeJalaliDateKey(e.date).startsWith(`${primaryMonthPrefix}/`)
   );
 
-  const conflictsBeforeScan = scanScheduleConflicts(fullSchedule, beforeMonthEntries);
-  const conflictsAfterScan = scanScheduleConflicts(cloned, afterMonthEntries);
+  const conflictsBeforeScan = scanScheduleConflicts(fullSchedule, beforeMonthEntries, {
+    personnelList,
+    dailyProcesses,
+  });
+  const conflictsAfterScan = scanScheduleConflicts(cloned, afterMonthEntries, {
+    personnelList,
+    dailyProcesses,
+  });
   const newConflictsIntroduced = detectNewConflictsFromChange(fullSchedule, cloned);
 
   const activeShiftWorkers = personnelList

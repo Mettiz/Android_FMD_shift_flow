@@ -5,8 +5,8 @@
  */
 import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { Printer, X, Calendar, FileSpreadsheet, Columns, AlertCircle } from 'lucide-react';
-import { ShiftEntry } from '../types';
+import { Printer, X, Calendar, FileSpreadsheet, Columns, AlertCircle, Lock, Unlock, ClipboardList } from 'lucide-react';
+import { Personnel, ShiftEntry } from '../types';
 import { 
   exportScheduleToExcelFormat, 
   reconnectPersianSpacedWords,
@@ -14,7 +14,12 @@ import {
   PERSIAN_DAYS_LIST, 
   PERSIAN_YEARS_LIST 
 } from '../utils/customFormatHandler';
-import { toPersianDigits } from '../utils/persianDate';
+import { computeAdminPayrollSummary, formatDecimalPersian } from '../utils/fairnessAnalytics';
+import {
+  getAvailablePayrollMonthsFromDates,
+  getPayrollMonthRange,
+  toPersianDigits,
+} from '../utils/persianDate';
 
 // Reusable Date Field Select for modal
 export const ModalDateFieldSelect = ({
@@ -52,23 +57,34 @@ interface OfficialSchedulePdfModalProps {
   isOpen: boolean;
   onClose: () => void;
   schedule: ShiftEntry[];
-  initialFilterMode?: 'month' | 'custom' | 'all';
+  personnelList?: Personnel[];
+  initialFilterMode?: 'payroll' | 'month' | 'custom' | 'all';
   initialStartDate?: string;
   initialEndDate?: string;
   initialMonth?: string;
+  initialPayrollMonth?: string;
+  lockedPayrollMonths?: string[];
+  onTogglePayrollLock?: (payrollKey: string) => void;
+  isOwner?: boolean;
 }
 
 export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> = ({
   isOpen,
   onClose,
   schedule = [],
+  personnelList = [],
   initialFilterMode = 'month',
   initialStartDate,
   initialEndDate,
   initialMonth,
+  initialPayrollMonth,
+  lockedPayrollMonths = [],
+  onTogglePayrollLock,
+  isOwner = false,
 }) => {
   const safeSchedule = useMemo(() => schedule || [], [schedule]);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [includeAdminSummary, setIncludeAdminSummary] = useState<boolean>(false);
 
   const [includeOnCall, setIncludeOnCall] = useState<boolean>(() => {
     return safeSchedule.some(s => s.onCallPerson && s.onCallPerson !== 'نامشخص');
@@ -79,6 +95,11 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
     const dates = Array.from(new Set(safeSchedule.map(s => s.date))).sort();
     return dates;
   }, [safeSchedule]);
+
+  const availablePayrollMonths = useMemo(
+    () => getAvailablePayrollMonthsFromDates(allDates),
+    [allDates]
+  );
 
   const minDate = allDates.length > 0 ? allDates[0] : '';
   const maxDate = allDates.length > 0 ? allDates[allDates.length - 1] : '';
@@ -120,8 +141,25 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
   };
 
   // State with Granular Day/Month/Year
-  const [filterMode, setFilterMode] = useState<'month' | 'custom' | 'all'>(initialFilterMode);
+  const [filterMode, setFilterMode] = useState<'payroll' | 'month' | 'custom' | 'all'>(initialFilterMode);
   const [selectedMonth, setSelectedMonth] = useState<string>(initialMonth || (availableMonths.length > 0 ? availableMonths[0] : ''));
+  const [selectedPayrollMonth, setSelectedPayrollMonth] = useState<string>(
+    initialPayrollMonth ||
+      (availablePayrollMonths.length > 0
+        ? availablePayrollMonths[availablePayrollMonths.length - 1].key
+        : '')
+  );
+
+  const activePayrollInfo = useMemo(() => {
+    const targetKey =
+      selectedPayrollMonth ||
+      (availablePayrollMonths.length > 0
+        ? availablePayrollMonths[availablePayrollMonths.length - 1].key
+        : '');
+    if (!targetKey) return null;
+    const [py, pm] = targetKey.split('/');
+    return getPayrollMonthRange(Number(py), pm);
+  }, [selectedPayrollMonth, availablePayrollMonths]);
 
   const [fromParts, setFromParts] = useState<{ year: string; month: string; day: string }>(() => {
     const p = (initialStartDate || minDate || '1405/05/26').split('/');
@@ -155,6 +193,11 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
       document.body.classList.add('print-mode-modal');
       if (initialFilterMode) setFilterMode(initialFilterMode);
       if (initialMonth) setSelectedMonth(initialMonth);
+      if (initialPayrollMonth) {
+        setSelectedPayrollMonth(initialPayrollMonth);
+      } else if (availablePayrollMonths.length > 0 && !selectedPayrollMonth) {
+        setSelectedPayrollMonth(availablePayrollMonths[availablePayrollMonths.length - 1].key);
+      }
       if (initialStartDate) {
         const p = initialStartDate.split('/');
         if (p.length === 3) setFromParts({ year: p[0], month: p[1], day: p[2] });
@@ -177,7 +220,7 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
     return () => {
       document.body.classList.remove('print-mode-modal');
     };
-  }, [isOpen, initialFilterMode, initialMonth, initialStartDate, initialEndDate, minDate, maxDate]);
+  }, [isOpen, initialFilterMode, initialMonth, initialPayrollMonth, availablePayrollMonths, initialStartDate, initialEndDate, minDate, maxDate]);
 
   // Filter schedule based on active mode
   const filteredSchedule = useMemo(() => {
@@ -185,6 +228,13 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
 
     if (filterMode === 'all') {
       return safeSchedule;
+    }
+
+    if (filterMode === 'payroll') {
+      if (!activePayrollInfo) return safeSchedule;
+      return safeSchedule.filter(
+        (s) => s.date >= activePayrollInfo.startDate && s.date <= activePayrollInfo.endDate
+      );
     }
 
     if (filterMode === 'month') {
@@ -201,7 +251,12 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
     }
 
     return safeSchedule;
-  }, [safeSchedule, filterMode, selectedMonth, customStart, customEnd]);
+  }, [safeSchedule, filterMode, activePayrollInfo, selectedMonth, customStart, customEnd]);
+
+  const adminSummaryRows = useMemo(
+    () => computeAdminPayrollSummary(filteredSchedule, personnelList),
+    [filteredSchedule, personnelList]
+  );
 
   // Dynamic Header Title
   const currentTitle = useMemo(() => {
@@ -212,6 +267,10 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
         return `کل دوره ( از ${first} الی ${last} )`;
       }
       return 'کل دوره';
+    }
+
+    if (filterMode === 'payroll' && activePayrollInfo) {
+      return activePayrollInfo.shortLabel;
     }
 
     if (filterMode === 'month') {
@@ -236,10 +295,13 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
     }
 
     return 'برنامه شیفت';
-  }, [filterMode, selectedMonth, customStart, customEnd, filteredSchedule, minDate, maxDate]);
+  }, [filterMode, activePayrollInfo, selectedMonth, customStart, customEnd, filteredSchedule, minDate, maxDate]);
 
   // Dynamic Header Subtitle for official PDF banner (e.g. "تیر ماه")
   const displayMonthSubtitle = useMemo(() => {
+    if (filterMode === 'payroll' && activePayrollInfo) {
+      return activePayrollInfo.shortLabel;
+    }
     if (filterMode === 'month' && selectedMonth) {
       const parts = selectedMonth.split('/');
       if (parts.length === 2) {
@@ -261,7 +323,7 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
       }
     }
     return currentTitle;
-  }, [filterMode, selectedMonth, currentTitle, filteredSchedule, customStart, customEnd, minDate, maxDate]);
+  }, [filterMode, activePayrollInfo, selectedMonth, currentTitle, filteredSchedule, customStart, customEnd, minDate, maxDate]);
 
   // Compute rowspans for ON Call supervisor to merge consecutive days
   const onCallRowSpans = useMemo(() => {
@@ -351,7 +413,12 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
   const handleExportExcel = () => {
     try {
       setExportError(null);
-      exportScheduleToExcelFormat(filteredSchedule, currentTitle, includeOnCall);
+      exportScheduleToExcelFormat(
+        filteredSchedule,
+        currentTitle,
+        includeOnCall,
+        includeAdminSummary ? adminSummaryRows : undefined
+      );
     } catch (err: any) {
       setExportError(err.message || 'خطا در خروجی اکسل');
     }
@@ -400,6 +467,21 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
           </div>
 
           <div className="flex items-center flex-wrap gap-2">
+            {/* Optional Admin Summary Page 2 Toggle */}
+            <button
+              type="button"
+              onClick={() => setIncludeAdminSummary((v) => !v)}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                includeAdminSummary
+                  ? 'bg-indigo-50 border-indigo-300 text-indigo-800'
+                  : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
+              }`}
+              title="افزودن جدول جمع کارکرد پرسنل برای واحد اداری و حقوق و دستمزد در صفحه دوم چاپ و اکسل"
+            >
+              <ClipboardList size={14} />
+              <span>{includeAdminSummary ? 'خلاصه کارکرد اداری: فعال (صفحه ۲)' : 'جدول خلاصه اداری (صفحه ۲)'}</span>
+            </button>
+
             {/* 4 vs 5 Column Toggle */}
             <button
               type="button"
@@ -453,7 +535,18 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
         <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 p-2.5 rounded-xl border border-slate-200/80">
           
           {/* Mode Switcher Tabs */}
-          <div className="flex items-center gap-1 bg-white p-1 rounded-lg border border-slate-200">
+          <div className="flex flex-wrap items-center gap-1 bg-white p-1 rounded-lg border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setFilterMode('payroll')}
+              className={`px-3 py-1 rounded-md text-xs font-bold transition cursor-pointer ${
+                filterMode === 'payroll'
+                  ? 'bg-emerald-600 text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              }`}
+            >
+              ماه مالی (۲۶ تا ۲۵)
+            </button>
             <button
               type="button"
               onClick={() => setFilterMode('custom')}
@@ -490,6 +583,49 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
           </div>
 
           {/* Mode-Specific Inputs */}
+          {filterMode === 'payroll' && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="flex items-center gap-1.5 bg-white border border-slate-300 rounded-lg px-2.5 py-1">
+                <Calendar size={14} className="text-emerald-600" />
+                <span className="font-bold text-slate-500">انتخاب ماه مالی:</span>
+                <select
+                  value={selectedPayrollMonth}
+                  onChange={(e) => setSelectedPayrollMonth(e.target.value)}
+                  className="font-bold text-slate-800 bg-transparent outline-none cursor-pointer"
+                >
+                  {availablePayrollMonths.map((pm) => (
+                    <option key={pm.key} value={pm.key}>
+                      {pm.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {activePayrollInfo && isOwner && onTogglePayrollLock && (
+                <button
+                  type="button"
+                  onClick={() => onTogglePayrollLock(activePayrollInfo.key)}
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                    lockedPayrollMonths.includes(activePayrollInfo.key)
+                      ? 'bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100'
+                      : 'bg-white border-slate-300 text-slate-700 hover:border-emerald-400 hover:text-emerald-800'
+                  }`}
+                >
+                  {lockedPayrollMonths.includes(activePayrollInfo.key) ? (
+                    <>
+                      <Lock size={13} className="text-rose-600" />
+                      <span>قفل اداری فعال (باز کردن)</span>
+                    </>
+                  ) : (
+                    <>
+                      <Unlock size={13} className="text-emerald-600" />
+                      <span>قفل ماه مالی پس از ارسال به اداری</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          )}
+
           {filterMode === 'custom' && (
             <div className="flex flex-wrap items-center gap-2.5 text-xs">
               {/* From Date Group */}
@@ -617,8 +753,8 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
               margin: 0 !important;
               padding: 0 !important;
               width: 100% !important;
-              height: 100% !important;
-              overflow: hidden !important;
+              height: ${includeAdminSummary ? 'auto' : '100%'} !important;
+              overflow: ${includeAdminSummary ? 'visible' : 'hidden'} !important;
               letter-spacing: normal !important;
               text-rendering: optimizeLegibility !important;
               font-feature-settings: "liga" 1, "calt" 1 !important;
@@ -631,40 +767,40 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
             }
             body.print-mode-modal #modal-root {
               display: block !important;
-              position: absolute !important;
+              position: ${includeAdminSummary ? 'static' : 'absolute'} !important;
               top: 0 !important;
               left: 0 !important;
               right: 0 !important;
               bottom: 0 !important;
               width: 100% !important;
-              height: 100% !important;
+              height: ${includeAdminSummary ? 'auto' : '100%'} !important;
               background: white !important;
-              overflow: hidden !important;
+              overflow: ${includeAdminSummary ? 'visible' : 'hidden'} !important;
               padding: 0 !important;
               margin: 0 !important;
             }
             #official-pdf-modal-wrapper {
-              position: absolute !important;
+              position: ${includeAdminSummary ? 'static' : 'absolute'} !important;
               top: 0 !important;
               left: 0 !important;
               right: 0 !important;
               bottom: 0 !important;
               width: 100% !important;
-              height: 100% !important;
+              height: ${includeAdminSummary ? 'auto' : '100%'} !important;
               background: white !important;
-              overflow: hidden !important;
+              overflow: ${includeAdminSummary ? 'visible' : 'hidden'} !important;
               padding: 0 !important;
               margin: 0 !important;
               box-shadow: none !important;
             }
             #official-pdf-sheet {
-              position: absolute !important;
+              position: ${includeAdminSummary ? 'static' : 'absolute'} !important;
               top: 0 !important;
               left: 0 !important;
               right: 0 !important;
               bottom: 0 !important;
               width: 100% !important;
-              height: 287mm !important;
+              height: ${includeAdminSummary ? 'auto' : '287mm'} !important;
               max-width: none !important;
               padding: 0 !important;
               margin: 0 !important;
@@ -673,8 +809,29 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
               background: white !important;
               display: flex !important;
               flex-direction: column !important;
+              justify-content: ${includeAdminSummary ? 'flex-start' : 'space-between'} !important;
+              box-sizing: border-box !important;
+            }
+            .pdf-page-1 {
+              height: 285mm !important;
+              display: flex !important;
+              flex-direction: column !important;
               justify-content: space-between !important;
               box-sizing: border-box !important;
+              ${includeAdminSummary ? 'page-break-after: always !important; break-after: page !important;' : ''}
+            }
+            .pdf-page-2 {
+              page-break-before: always !important;
+              break-before: page !important;
+              padding-top: 4mm !important;
+            }
+            .pdf-summary-table {
+              width: 100% !important;
+              height: auto !important;
+            }
+            .pdf-summary-table th, .pdf-summary-table td {
+              padding: 6px 8px !important;
+              font-size: 12px !important;
             }
             .pdf-table-wrapper {
               flex: 1 1 auto !important;
@@ -738,121 +895,211 @@ export const OfficialSchedulePdfModal: React.FC<OfficialSchedulePdfModalProps> =
           }
         `}</style>
 
-        {/* Schedule Table with Integrated Header matching official PDF */}
-        <div className="overflow-x-auto pdf-table-wrapper">
-          <table className="w-full border-collapse border-[1.5px] border-black text-center">
-            <thead>
-              {/* Top Banner Header Row - Full Span Green Banner */}
-              <tr className="border-b-[1.5px] border-black text-black">
-                <th 
-                  colSpan={includeOnCall ? 5 : 4} 
-                  className="bg-[#82c341] border-[1.5px] border-black p-1.5 text-center text-black"
-                >
-                  <div className="text-base sm:text-xl font-black pdf-header-title tracking-wide">
-                    برنامه شیفت تولید
-                  </div>
-                  <div className="text-xs sm:text-sm font-bold pdf-header-sub mt-0.5">
-                    ( {toPersianDigits(displayMonthSubtitle)} )
-                  </div>
-                </th>
-              </tr>
-
-              {/* Second Row: Column Name Headers */}
-              <tr className="border-b-[1.5px] border-black text-black pdf-column-header-row bg-[#f59e0b]">
-                <th className="w-[10%] bg-[#f59e0b] border-[1.5px] border-black p-2.5 sm:p-3 font-black text-black text-sm sm:text-base">
-                  روز
-                </th>
-                <th className="w-[13%] bg-[#f59e0b] border-[1.5px] border-black p-2.5 sm:p-3 font-black text-black text-sm sm:text-base">
-                  تاریخ
-                </th>
-                <th className={`${includeOnCall ? 'w-[29.5%]' : 'w-[38.5%]'} bg-[#f59e0b] border-[1.5px] border-black p-2.5 sm:p-3 font-black text-black text-sm sm:text-base`}>
-                  شیفت روز ( از ساعت ۸ الی ۱۹ )
-                </th>
-                <th className={`${includeOnCall ? 'w-[29.5%]' : 'w-[38.5%]'} bg-[#f59e0b] border-[1.5px] border-black p-2.5 sm:p-3 font-black text-black text-sm sm:text-base`}>
-                  شیفت شب ( از ساعت ۱۹ الی ۸ )
-                </th>
-                {includeOnCall && (
-                  <th className="w-[18%] bg-[#f59e0b] border-[1.5px] border-black p-2.5 sm:p-3 font-black text-black text-sm sm:text-base">
-                    ON Call
+        {/* Page 1: Official Schedule Table (Untouched format) */}
+        <div className="pdf-page-1">
+          <div className="overflow-x-auto pdf-table-wrapper">
+            <table className="w-full border-collapse border-[1.5px] border-black text-center">
+              <thead>
+                {/* Top Banner Header Row - Full Span Green Banner */}
+                <tr className="border-b-[1.5px] border-black text-black">
+                  <th 
+                    colSpan={includeOnCall ? 5 : 4} 
+                    className="bg-[#82c341] border-[1.5px] border-black p-1.5 text-center text-black"
+                  >
+                    <div className="text-base sm:text-xl font-black pdf-header-title tracking-wide">
+                      برنامه شیفت تولید
+                    </div>
+                    <div className="text-xs sm:text-sm font-bold pdf-header-sub mt-0.5">
+                      ( {toPersianDigits(displayMonthSubtitle)} )
+                    </div>
                   </th>
+                </tr>
+
+                {/* Second Row: Column Name Headers */}
+                <tr className="border-b-[1.5px] border-black text-black pdf-column-header-row bg-[#f59e0b]">
+                  <th className="w-[10%] bg-[#f59e0b] border-[1.5px] border-black p-2.5 sm:p-3 font-black text-black text-sm sm:text-base">
+                    روز
+                  </th>
+                  <th className="w-[13%] bg-[#f59e0b] border-[1.5px] border-black p-2.5 sm:p-3 font-black text-black text-sm sm:text-base">
+                    تاریخ
+                  </th>
+                  <th className={`${includeOnCall ? 'w-[29.5%]' : 'w-[38.5%]'} bg-[#f59e0b] border-[1.5px] border-black p-2.5 sm:p-3 font-black text-black text-sm sm:text-base`}>
+                    شیفت روز ( از ساعت ۸ الی ۱۹ )
+                  </th>
+                  <th className={`${includeOnCall ? 'w-[29.5%]' : 'w-[38.5%]'} bg-[#f59e0b] border-[1.5px] border-black p-2.5 sm:p-3 font-black text-black text-sm sm:text-base`}>
+                    شیفت شب ( از ساعت ۱۹ الی ۸ )
+                  </th>
+                  {includeOnCall && (
+                    <th className="w-[18%] bg-[#f59e0b] border-[1.5px] border-black p-2.5 sm:p-3 font-black text-black text-sm sm:text-base">
+                      ON Call
+                    </th>
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                {filteredSchedule.length === 0 ? (
+                  <tr>
+                    <td colSpan={includeOnCall ? 5 : 4} className="p-6 text-center text-slate-500 font-bold border border-black text-sm">
+                      هیچ شیفتی در این بازه زمانی یافت نشد.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredSchedule.map((entry, idx) => {
+                    const isFriday = entry.dayName === 'جمعه';
+                    const rowSpan = onCallRowSpans[idx];
+
+                    // Multi-person rendering with hyphen and normalized typography
+                    let dayShiftDisplay = reconnectPersianSpacedWords(entry.dayShiftPerson);
+                    if (entry.extraDayPersons && entry.extraDayPersons.length > 0) {
+                      dayShiftDisplay += ` - ${entry.extraDayPersons.map(reconnectPersianSpacedWords).join(' - ')}`;
+                    }
+
+                    let nightShiftDisplay = reconnectPersianSpacedWords(entry.nightShiftPerson);
+                    if (entry.extraNightPersons && entry.extraNightPersons.length > 0) {
+                      nightShiftDisplay += ` - ${entry.extraNightPersons.map(reconnectPersianSpacedWords).join(' - ')}`;
+                    }
+
+                    return (
+                      <tr 
+                        key={entry.id || `${entry.date}-${idx}`}
+                        className={`border-b border-black text-xs sm:text-[13px] ${isFriday ? 'bg-amber-50/50 font-bold' : 'bg-white'}`}
+                      >
+                        {/* Day Name */}
+                        <td className={`border border-black p-1 sm:p-1.5 font-bold ${isFriday ? 'text-red-700' : 'text-black'}`}>
+                          {entry.dayName}
+                        </td>
+
+                        {/* Date in Persian Digits */}
+                        <td className="border border-black p-1 sm:p-1.5 font-bold text-black text-center whitespace-nowrap">
+                          {toPersianDigits(entry.date)}
+                        </td>
+
+                        {/* Day Shift Person(s) */}
+                        <td className="border border-black p-1 sm:p-1.5 font-bold text-black">
+                          <span>
+                            {dayShiftDisplay}
+                          </span>
+                        </td>
+
+                        {/* Night Shift Person(s) */}
+                        <td className="border border-black p-1 sm:p-1.5 font-bold text-black">
+                          <span>
+                            {nightShiftDisplay}
+                          </span>
+                        </td>
+
+                        {/* ON Call (Merged Cells) */}
+                        {includeOnCall && rowSpan !== 0 && (
+                          <td 
+                            rowSpan={rowSpan > 1 ? rowSpan : undefined}
+                            className="border border-black p-1 sm:p-1.5 font-black text-black bg-white align-middle text-xs sm:text-[13px]"
+                          >
+                            {entry.onCallPerson && entry.onCallPerson !== 'نامشخص' ? entry.onCallPerson : '-'}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })
                 )}
-              </tr>
-            </thead>
-            <tbody>
-              {filteredSchedule.length === 0 ? (
-                <tr>
-                  <td colSpan={includeOnCall ? 5 : 4} className="p-6 text-center text-slate-500 font-bold border border-black text-sm">
-                    هیچ شیفتی در این بازه زمانی یافت نشد.
+              </tbody>
+            </table>
+          </div>
+
+          {/* Footer Notice matching green banner */}
+          <div className="mt-2 bg-[#82c341] border-[1.5px] border-black p-1 sm:p-1.5 text-center pdf-footer-box rounded-xs">
+            <p className="text-xs sm:text-sm font-black text-black pdf-footer-text">
+              تمامی کارشناسان فردای شیفت شب <span className="text-red-600 font-black pdf-footer-off px-0.5">OFF</span> میباشند
+            </p>
+          </div>
+        </div>
+
+        {/* Optional Page 2: HR / Payroll Summary Table */}
+        {includeAdminSummary && (
+          <div className="pdf-page-2 mt-6 pt-5 border-t-2 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-t-0">
+            <table className="w-full border-collapse border-[1.5px] border-black text-center pdf-summary-table tabular-nums">
+              <thead>
+                <tr className="border-b-[1.5px] border-black text-black">
+                  <th
+                    colSpan={10}
+                    className="bg-[#82c341] border-[1.5px] border-black p-2 text-center text-black"
+                  >
+                    <div className="text-base sm:text-lg font-black">
+                      خلاصه کارکرد شیفت پرسنل (واحد اداری و حقوق و دستمزد)
+                    </div>
+                    <div className="text-xs sm:text-sm font-bold mt-0.5">
+                      {toPersianDigits(currentTitle)} · مجموع {toPersianDigits(filteredSchedule.length)} روز
+                    </div>
+                  </th>
+                </tr>
+                <tr className="bg-[#f59e0b] text-black border-b-[1.5px] border-black text-xs sm:text-[13px] font-black">
+                  <th className="border-[1.5px] border-black p-2">ردیف</th>
+                  <th className="border-[1.5px] border-black p-2 text-right">نام و نام خانوادگی</th>
+                  <th className="border-[1.5px] border-black p-2">سمت / سطح</th>
+                  <th className="border-[1.5px] border-black p-2">شیفت روز</th>
+                  <th className="border-[1.5px] border-black p-2">شیفت شب</th>
+                  <th className="border-[1.5px] border-black p-2">جمعه و تعطیل</th>
+                  <th className="border-[1.5px] border-black p-2">کل شیفت‌ها</th>
+                  <th className="border-[1.5px] border-black p-2">آماده‌باش (روز)</th>
+                  <th className="border-[1.5px] border-black p-2">ساعت خام</th>
+                  <th className="border-[1.5px] border-black p-2">ساعت وزنی</th>
+                </tr>
+              </thead>
+              <tbody>
+                {adminSummaryRows.map((row, idx) => (
+                  <tr key={row.name} className="bg-white text-xs sm:text-[13px]">
+                    <td className="border border-black p-1.5 font-bold">{toPersianDigits(idx + 1)}</td>
+                    <td className="border border-black p-1.5 font-black text-right">{row.name}</td>
+                    <td className="border border-black p-1.5 font-semibold text-slate-700 print:text-black">{row.roleLabel}</td>
+                    <td className="border border-black p-1.5 font-bold">{toPersianDigits(row.dayShifts)}</td>
+                    <td className="border border-black p-1.5 font-bold">{toPersianDigits(row.nightShifts)}</td>
+                    <td className="border border-black p-1.5 font-bold text-red-700">{toPersianDigits(row.holidayShifts)}</td>
+                    <td className="border border-black p-1.5 font-black">{toPersianDigits(row.totalShifts)}</td>
+                    <td className="border border-black p-1.5 font-bold">{toPersianDigits(row.onCallDays)}</td>
+                    <td className="border border-black p-1.5 font-bold">{formatDecimalPersian(row.rawHours)}</td>
+                    <td className="border border-black p-1.5 font-black">{formatDecimalPersian(row.weightedHours)}</td>
+                  </tr>
+                ))}
+                <tr className="bg-slate-100 font-black text-xs sm:text-[13px]">
+                  <td colSpan={3} className="border-[1.5px] border-black p-2 text-center">
+                    جمع کل کارکرد دوره
+                  </td>
+                  <td className="border-[1.5px] border-black p-2">
+                    {toPersianDigits(adminSummaryRows.reduce((acc, r) => acc + r.dayShifts, 0))}
+                  </td>
+                  <td className="border-[1.5px] border-black p-2">
+                    {toPersianDigits(adminSummaryRows.reduce((acc, r) => acc + r.nightShifts, 0))}
+                  </td>
+                  <td className="border-[1.5px] border-black p-2 text-red-700">
+                    {toPersianDigits(adminSummaryRows.reduce((acc, r) => acc + r.holidayShifts, 0))}
+                  </td>
+                  <td className="border-[1.5px] border-black p-2">
+                    {toPersianDigits(adminSummaryRows.reduce((acc, r) => acc + r.totalShifts, 0))}
+                  </td>
+                  <td className="border-[1.5px] border-black p-2">
+                    {toPersianDigits(adminSummaryRows.reduce((acc, r) => acc + r.onCallDays, 0))}
+                  </td>
+                  <td className="border-[1.5px] border-black p-2">
+                    {formatDecimalPersian(adminSummaryRows.reduce((acc, r) => acc + r.rawHours, 0))}
+                  </td>
+                  <td className="border-[1.5px] border-black p-2">
+                    {formatDecimalPersian(adminSummaryRows.reduce((acc, r) => acc + r.weightedHours, 0))}
                   </td>
                 </tr>
-              ) : (
-                filteredSchedule.map((entry, idx) => {
-                  const isFriday = entry.dayName === 'جمعه';
-                  const rowSpan = onCallRowSpans[idx];
+              </tbody>
+            </table>
 
-                  // Multi-person rendering with hyphen and normalized typography
-                  let dayShiftDisplay = reconnectPersianSpacedWords(entry.dayShiftPerson);
-                  if (entry.extraDayPersons && entry.extraDayPersons.length > 0) {
-                    dayShiftDisplay += ` - ${entry.extraDayPersons.map(reconnectPersianSpacedWords).join(' - ')}`;
-                  }
-
-                  let nightShiftDisplay = reconnectPersianSpacedWords(entry.nightShiftPerson);
-                  if (entry.extraNightPersons && entry.extraNightPersons.length > 0) {
-                    nightShiftDisplay += ` - ${entry.extraNightPersons.map(reconnectPersianSpacedWords).join(' - ')}`;
-                  }
-
-                  return (
-                    <tr 
-                      key={entry.id || `${entry.date}-${idx}`}
-                      className={`border-b border-black text-xs sm:text-[13px] ${isFriday ? 'bg-amber-50/50 font-bold' : 'bg-white'}`}
-                    >
-                      {/* Day Name */}
-                      <td className={`border border-black p-1 sm:p-1.5 font-bold ${isFriday ? 'text-red-700' : 'text-black'}`}>
-                        {entry.dayName}
-                      </td>
-
-                      {/* Date in Persian Digits */}
-                      <td className="border border-black p-1 sm:p-1.5 font-bold text-black text-center whitespace-nowrap">
-                        {toPersianDigits(entry.date)}
-                      </td>
-
-                      {/* Day Shift Person(s) */}
-                      <td className="border border-black p-1 sm:p-1.5 font-bold text-black">
-                        <span>
-                          {dayShiftDisplay}
-                        </span>
-                      </td>
-
-                      {/* Night Shift Person(s) */}
-                      <td className="border border-black p-1 sm:p-1.5 font-bold text-black">
-                        <span>
-                          {nightShiftDisplay}
-                        </span>
-                      </td>
-
-                      {/* ON Call (Merged Cells) */}
-                      {includeOnCall && rowSpan !== 0 && (
-                        <td 
-                          rowSpan={rowSpan > 1 ? rowSpan : undefined}
-                          className="border border-black p-1 sm:p-1.5 font-black text-black bg-white align-middle text-xs sm:text-[13px]"
-                        >
-                          {entry.onCallPerson && entry.onCallPerson !== 'نامشخص' ? entry.onCallPerson : '-'}
-                        </td>
-                      )}
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Footer Notice matching green banner */}
-        <div className="mt-2 bg-[#82c341] border-[1.5px] border-black p-1 sm:p-1.5 text-center pdf-footer-box rounded-xs">
-          <p className="text-xs sm:text-sm font-black text-black pdf-footer-text">
-            تمامی کارشناسان فردای شیفت شب <span className="text-red-600 font-black pdf-footer-off px-0.5">OFF</span> میباشند
-          </p>
-        </div>
+            <div className="mt-6 grid grid-cols-2 gap-8 text-xs font-bold text-black px-4">
+              <div className="border border-black p-3 rounded-xs text-center">
+                تنظیم و تأیید سرپرست تولید / مدیر بخش
+                <div className="h-10" />
+              </div>
+              <div className="border border-black p-3 rounded-xs text-center">
+                دریافت و کنترل واحد اداری / حقوق و دستمزد
+                <div className="h-10" />
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -1,8 +1,21 @@
 /**
  * ShiftFlow System Constants - v1.0.3 (Synced with Live Firestore & 1405 Dataset)
  */
-import { ShiftEntry, Personnel, ProductionBatch, DailyProcessItem, DailyScheduleProcesses } from "./types";
+import { ShiftEntry, Personnel, ProductionBatch, DailyProcessItem, DailyScheduleProcesses, ProcessCategory, SkillLevel } from "./types";
 import { FALLBACK_ROSTER_STATE } from "./utils/fallbackRoster.ts";
+
+export const SPECIALIZED_PROCESS_CATEGORIES: ProcessCategory[] = [
+  'CellCulture',
+  'VirusInoculation',
+  'Inactivation',
+  'Downstream'
+];
+
+export const SKILL_LEVEL_LABELS: Record<SkillLevel, string> = {
+  specialist: 'کارشناس متخصص',
+  technician: 'تکنسین تولید',
+  trainee: 'کارشناس جدیدالورود (آموزش)'
+};
 
 export const OFFICIAL_HOLIDAYS = [
   "1405/01/01",
@@ -12,23 +25,24 @@ export const OFFICIAL_HOLIDAYS = [
   "1405/01/12",
   "1405/01/13",
   "1405/02/08",
+  "1405/03/06",
   "1405/03/14",
   "1405/03/15",
   "1405/03/29",
-  "1405/04/07",
-  "1405/04/16",
-  "1405/04/24",
-  "1405/05/23",
+  "1405/04/03",
+  "1405/04/04",
+  "1405/05/12",
+  "1405/05/20",
+  "1405/05/22",
   "1405/05/30",
-  "1405/06/06",
-  "1405/06/13",
-  "1405/06/20",
-  "1405/06/27",
-  "1405/09/03",
-  "1405/10/13",
-  "1405/10/27",
-  "1405/11/15",
+  "1405/06/08",
+  "1405/08/22",
+  "1405/10/02",
+  "1405/10/16",
+  "1405/11/04",
   "1405/11/22",
+  "1405/12/09",
+  "1405/12/19",
   "1405/12/20",
   "1405/12/29"
 ];

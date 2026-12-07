@@ -5,12 +5,19 @@
 export type PersonName = string;
 export type OnCallName = string;
 export type Role = 'Shift' | 'Supervisor';
+export type SkillLevel = 'specialist' | 'technician' | 'trainee';
 
 export interface Personnel {
   name: string;
   roles: Role[];
   isActive: boolean;
   color?: string; // Hex color code for chart and badge styling
+  skillLevel?: SkillLevel; // 'specialist' (کارشناس متخصص), 'technician' (تکنسین تولید), 'trainee' (کارشناس جدیدالورود)
+}
+
+export interface PinnedShiftSlot {
+  date: string; // Normalized YYYY/MM/DD
+  shiftType: 'Day' | 'Night';
 }
 
 export interface ShiftEntry {
@@ -179,6 +186,8 @@ export interface DashboardProps {
   // Locking props
   isLocked: boolean;
   onToggleLock: () => void;
+  lockedPayrollMonths?: string[];
+  onTogglePayrollLock?: (payrollKey: string) => void;
   onRegenerate: () => void; // Added for Auto Arrange
   onNavigateToToday?: () => void;
   // Owner and Range Restriction props
@@ -195,6 +204,10 @@ export interface DashboardProps {
   // Fairness Analytics & AI Assistant Integration
   onApplyFairnessBalancing?: (action: FairnessBalancingAction) => void;
   onAnalyzeFairnessWithAI?: (promptText: string) => void;
+  // Smart Optimizer & Shift Pinning Integration
+  onApplySmartMonthSchedule?: (year: number, monthCode: string, nextMonthEntries: ShiftEntry[]) => void;
+  pinnedSlots?: PinnedShiftSlot[];
+  onTogglePinSlot?: (date: string, shiftType: 'Day' | 'Night') => void;
 }
 
 export type SwapRequestType = 'mutual_swap' | 'handover';
@@ -223,6 +236,7 @@ export interface AppData {
   schedule: ShiftEntry[];
   personnel: Personnel[];
   lockedMonths: string[]; 
+  lockedPayrollMonths?: string[];
   publishedRange?: PublishedRange | null;
   dailyProcesses?: DailyProcessMap;
   processDefinitions?: ProcessDefinition[];

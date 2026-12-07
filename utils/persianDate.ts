@@ -215,3 +215,105 @@ export function getNextJalaliDate(jalaliDate: string, daysToAdd: number = 1): st
   const { jy, jm, jd } = gregorianToJalali(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
   return `${jy}/${String(jm).padStart(2, '0')}/${String(jd).padStart(2, '0')}`;
 }
+
+export const PERSIAN_MONTH_NAME_BY_CODE: Record<string, string> = {
+  '01': 'فروردین',
+  '02': 'اردیبهشت',
+  '03': 'خرداد',
+  '04': 'تیر',
+  '05': 'مرداد',
+  '06': 'شهریور',
+  '07': 'مهر',
+  '08': 'آبان',
+  '09': 'آذر',
+  '10': 'دی',
+  '11': 'بهمن',
+  '12': 'اسفند',
+};
+
+export interface PayrollMonthInfo {
+  key: string; // e.g. "1405/10" (مالی دی = 26 آذر تا 25 دی)
+  year: number;
+  monthCode: string;
+  monthName: string;
+  startDate: string; // YYYY/MM/26
+  endDate: string; // YYYY/MM/25
+  startMonthName: string;
+  endMonthName: string;
+  label: string;
+  shortLabel: string;
+}
+
+/**
+ * Computes the payroll/financial month boundaries (26th of previous month through 25th of target month).
+ * Example: getPayrollMonthRange(1405, '10') -> 1405/09/26 .. 1405/10/25 ("ماه مالی دی ۱۴۰۵ (۲۶ آذر تا ۲۵ دی)")
+ */
+export function getPayrollMonthRange(year: number, monthCode: string): PayrollMonthInfo {
+  const safeYear = Number(toEnglishDigits(year)) || 1405;
+  const endMonthNum = Math.max(1, Math.min(12, Number(toEnglishDigits(monthCode)) || 1));
+  const paddedEndMonth = String(endMonthNum).padStart(2, '0');
+
+  let startYear = safeYear;
+  let startMonthNum = endMonthNum - 1;
+  if (startMonthNum <= 0) {
+    startMonthNum = 12;
+    startYear -= 1;
+  }
+  const paddedStartMonth = String(startMonthNum).padStart(2, '0');
+
+  const startDate = `${startYear}/${paddedStartMonth}/26`;
+  const endDate = `${safeYear}/${paddedEndMonth}/25`;
+  const startMonthName = PERSIAN_MONTH_NAME_BY_CODE[paddedStartMonth] || paddedStartMonth;
+  const endMonthName = PERSIAN_MONTH_NAME_BY_CODE[paddedEndMonth] || paddedEndMonth;
+  const yearLabel = toPersianDigits(safeYear);
+
+  return {
+    key: `${safeYear}/${paddedEndMonth}`,
+    year: safeYear,
+    monthCode: paddedEndMonth,
+    monthName: endMonthName,
+    startDate,
+    endDate,
+    startMonthName,
+    endMonthName,
+    label: `ماه مالی ${endMonthName} ${yearLabel} (۲۶ ${startMonthName} تا ۲۵ ${endMonthName})`,
+    shortLabel: `دوره مالی ${endMonthName} ${yearLabel} (۲۶ ${startMonthName} الی ۲۵ ${endMonthName})`,
+  };
+}
+
+/**
+ * Resolves which payroll month key ("YYYY/MM", 26th-to-25th) a Jalali date belongs to.
+ * Days >= 26 belong to the NEXT month's payroll cycle; days <= 25 belong to the CURRENT month's payroll cycle.
+ */
+export function getPayrollMonthKeyForDate(jalaliDate: string): string | null {
+  const parts = toEnglishDigits(jalaliDate || '').trim().split('/').map(Number);
+  if (parts.length !== 3 || parts.some((n) => isNaN(n))) return null;
+  let [y, m, d] = parts;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+  if (d >= 26) {
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+  }
+  return `${y}/${String(m).padStart(2, '0')}`;
+}
+
+/**
+ * Lists distinct sorted payroll months discovered across an array of Jalali dates.
+ */
+export function getAvailablePayrollMonthsFromDates(dates: string[]): PayrollMonthInfo[] {
+  const keys = new Set<string>();
+  for (const d of dates || []) {
+    const k = getPayrollMonthKeyForDate(d);
+    if (k) keys.add(k);
+  }
+  return Array.from(keys)
+    .sort()
+    .map((key) => {
+      const [yStr, mStr] = key.split('/');
+      return getPayrollMonthRange(Number(yStr), mStr);
+    });
+}
+

@@ -5,6 +5,7 @@
 import * as XLSX from 'xlsx';
 import { ShiftEntry, Personnel } from '../types';
 import { OFFICIAL_HOLIDAYS } from '../constants';
+import { AdminPayrollSummaryRow } from './fairnessAnalytics';
 import { toPersianDigits, toEnglishDigits, getDayNameForJalali } from './persianDate';
 
 export const SAMPLE_TEMPLATE_PERSONNEL: Personnel[] = [
@@ -522,7 +523,8 @@ export const getShahrivarTemplateShifts = (): ShiftEntry[] => {
 export const exportScheduleToExcelFormat = (
   schedule: ShiftEntry[],
   monthLabel: string = 'شهریور',
-  includeOnCall: boolean = true
+  includeOnCall: boolean = true,
+  adminSummaryRows?: AdminPayrollSummaryRow[]
 ) => {
   if (!schedule || schedule.length === 0) {
     throw new Error('هیچ داده‌ای برای صدور یافت نشد.');
@@ -680,6 +682,85 @@ export const exportScheduleToExcelFormat = (
   const wb = XLSX.utils.book_new();
   const safeSheetName = `شیفت_${monthLabel}`.replace(/[\\\/\?\*\:\[\]]/g, '-').slice(0, 31);
   XLSX.utils.book_append_sheet(wb, ws, safeSheetName);
+
+  if (adminSummaryRows && adminSummaryRows.length > 0) {
+    const summaryData: any[][] = [
+      [`خلاصه کارکرد پرسنل جهت واحد اداری و حقوق و دستمزد — ${toPersianDigits(monthLabel)}`],
+      [],
+      [
+        'ردیف',
+        'نام و نام خانوادگی',
+        'سمت / سطح مهارت',
+        'شیفت روز',
+        'شیفت شب',
+        'جمعه و تعطیل رسمی',
+        'کل شیفت‌ها',
+        'آماده‌باش (روز)',
+        'ساعت خام',
+        'ساعت وزنی',
+      ],
+    ];
+    let totDay = 0;
+    let totNight = 0;
+    let totHol = 0;
+    let totShifts = 0;
+    let totOnCall = 0;
+    let totRaw = 0;
+    let totWeighted = 0;
+
+    adminSummaryRows.forEach((row, idx) => {
+      totDay += row.dayShifts;
+      totNight += row.nightShifts;
+      totHol += row.holidayShifts;
+      totShifts += row.totalShifts;
+      totOnCall += row.onCallDays;
+      totRaw += row.rawHours;
+      totWeighted += row.weightedHours;
+
+      summaryData.push([
+        toPersianDigits(idx + 1),
+        row.name,
+        row.roleLabel,
+        toPersianDigits(row.dayShifts),
+        toPersianDigits(row.nightShifts),
+        toPersianDigits(row.holidayShifts),
+        toPersianDigits(row.totalShifts),
+        toPersianDigits(row.onCallDays),
+        toPersianDigits(Math.round(row.rawHours * 10) / 10),
+        toPersianDigits(Math.round(row.weightedHours * 10) / 10),
+      ]);
+    });
+
+    summaryData.push([
+      '',
+      'جمع کل',
+      '',
+      toPersianDigits(totDay),
+      toPersianDigits(totNight),
+      toPersianDigits(totHol),
+      toPersianDigits(totShifts),
+      toPersianDigits(totOnCall),
+      toPersianDigits(Math.round(totRaw * 10) / 10),
+      toPersianDigits(Math.round(totWeighted * 10) / 10),
+    ]);
+
+    const summaryWs = XLSX.utils.aoa_to_sheet(summaryData);
+    summaryWs['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 9 } }];
+    summaryWs['!cols'] = [
+      { wch: 8 },
+      { wch: 24 },
+      { wch: 22 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 18 },
+      { wch: 12 },
+      { wch: 16 },
+      { wch: 12 },
+      { wch: 12 },
+    ];
+    summaryWs['!views'] = [{ RTL: true }];
+    XLSX.utils.book_append_sheet(wb, summaryWs, 'خلاصه کارکرد اداری');
+  }
 
   const cleanMonth = monthLabel.replace(/[\\\/\?\*\:\[\]\s]/g, '_');
   const filename = `برنامه_شیفت_تولید_${cleanMonth}.xlsx`;

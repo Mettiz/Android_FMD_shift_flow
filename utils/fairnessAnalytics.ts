@@ -3,18 +3,22 @@ import {
   Personnel,
   SHIFT_WEIGHTS,
   ShiftEntry,
+  SkillLevel,
 } from '../types';
 import {
+  getPayrollMonthKeyForDate,
+  getPayrollMonthRange,
   jalaliToGregorian,
   toEnglishDigits,
   toPersianDigits,
 } from './persianDate';
+import { SKILL_LEVEL_LABELS } from '../constants';
 import { getPersonColor as resolveCanonicalPersonColor } from './personnelColors';
 import { checkAssignmentConflicts, normalizeJalaliDateKey } from './shiftConflicts';
 import { isSamePersonName } from './shiftNotifications';
 
 export type FairnessMetricMode = 'weighted' | 'raw' | 'shifts' | 'holidays';
-export type FairnessTimeframe = 'current_month' | 'last_3_months' | 'full_year';
+export type FairnessTimeframe = 'current_month' | 'payroll_month' | 'last_3_months' | 'full_year';
 export type FatigueLevel = 'healthy' | 'caution' | 'high';
 
 export const PERSIAN_MONTH_NAMES: Record<string, string> = {
@@ -48,6 +52,7 @@ export interface EmployeeFairnessMetric {
   dayWeightedHours: number;
   nightWeightedHours: number;
   consecutiveNightsMax: number;
+  everyOtherNightCount: number;
   maxConsecutiveWorkDays: number;
   nightToDayTransitions: number;
   minRestHours: number | null;
@@ -60,6 +65,7 @@ export interface EmployeeFairnessMetric {
   sharePercent: number;
   status: 'optimal' | 'slight_high' | 'slight_low' | 'overload' | 'underload';
   color: string;
+  skillLevel: SkillLevel;
 }
 
 export interface MonthlyTrendPoint {
@@ -179,6 +185,26 @@ export function getEntriesForTimeframe(
       entries: currentSorted,
       label: `${mName} ${toPersianDigits(year)}`.trim(),
       monthKeys: [key],
+    };
+  }
+
+  if (timeframe === 'payroll_month') {
+    const targetYear = activeYear ?? year;
+    const targetMonthCode = String(
+      activeMonthCode ? Number(toEnglishDigits(activeMonthCode)) || monthNum : monthNum
+    ).padStart(2, '0');
+    const payrollInfo = getPayrollMonthRange(targetYear, targetMonthCode);
+    const filteredPayroll = sourceFull
+      .filter((entry) => {
+        const normDate = normalizeJalaliDateKey(entry.date);
+        return normDate >= payrollInfo.startDate && normDate <= payrollInfo.endDate;
+      })
+      .sort((a, b) => normalizeJalaliDateKey(a.date).localeCompare(normalizeJalaliDateKey(b.date)));
+
+    return {
+      entries: filteredPayroll,
+      label: payrollInfo.label,
+      monthKeys: [payrollInfo.key],
     };
   }
 
@@ -304,6 +330,7 @@ export function computeFairnessReport(params: {
 
     let currentConsecutiveNights = 0;
     let maxConsecutiveNights = 0;
+    let everyOtherNightCount = 0;
     let prevNightDayIdx: number | null = null;
 
     const shiftTimeline: Array<{ startHr: number; endHr: number; type: 'Day' | 'Night' }> = [];
@@ -345,6 +372,9 @@ export function computeFairnessReport(params: {
         if (prevNightDayIdx !== null && dayIdx === prevNightDayIdx + 1) {
           currentConsecutiveNights++;
         } else {
+          if (prevNightDayIdx !== null && dayIdx === prevNightDayIdx + 2) {
+            everyOtherNightCount++;
+          }
           currentConsecutiveNights = 1;
         }
         prevNightDayIdx = dayIdx;
@@ -408,7 +438,10 @@ export function computeFairnessReport(params: {
     if (maxConsecutiveNights >= 2) {
       fatigueReasons.push(`${toPersianDigits(maxConsecutiveNights)} شب متوالی`);
     }
-    if (maxConsecutiveWorkDays >= 4) {
+    if (everyOtherNightCount > 0) {
+      fatigueReasons.push(`${toPersianDigits(everyOtherNightCount)} مورد شیفت شب یک‌شب‌درمیان`);
+    }
+    if (maxConsecutiveWorkDays >= 3) {
       fatigueReasons.push(`${toPersianDigits(maxConsecutiveWorkDays)} روز کاری پیاپی`);
     }
     if (nightCount >= 5 && nightCount / (totalShifts || 1) > 0.62) {
@@ -432,6 +465,8 @@ export function computeFairnessReport(params: {
 
     const hasFatigueRisk = fatigueLevel !== 'healthy';
     const shortName = worker.replace(/^(مهندس|آقای|اقای|خانم|دکتر)\s+/g, '').trim();
+    const matchedStaff = personnelList.find((p) => isSamePersonName(p.name, worker));
+    const skillLevel: SkillLevel = matchedStaff?.skillLevel || 'specialist';
 
     return {
       name: worker,
@@ -449,6 +484,7 @@ export function computeFairnessReport(params: {
       dayWeightedHours,
       nightWeightedHours,
       consecutiveNightsMax: maxConsecutiveNights,
+      everyOtherNightCount,
       maxConsecutiveWorkDays,
       nightToDayTransitions,
       minRestHours,
@@ -461,6 +497,7 @@ export function computeFairnessReport(params: {
       sharePercent: 0,
       status: 'optimal',
       color: resolveCanonicalPersonColor(worker, personnelList),
+      skillLevel,
     };
   });
 
@@ -876,6 +913,7 @@ export function buildMonthlyTrendData(params: {
   metricMode: FairnessMetricMode;
   includeHolidayWeight?: boolean;
   activeYear?: number;
+  usePayrollCycle?: boolean;
 }): { points: MonthlyTrendPoint[]; activeWorkers: string[] } {
   const {
     fullSchedule,
@@ -883,6 +921,7 @@ export function buildMonthlyTrendData(params: {
     metricMode,
     includeHolidayWeight = false,
     activeYear,
+    usePayrollCycle = false,
   } = params;
 
   if (!fullSchedule || fullSchedule.length === 0 || workers.length === 0) {
@@ -890,22 +929,30 @@ export function buildMonthlyTrendData(params: {
   }
 
   const byMonth = new Map<string, ShiftEntry[]>();
+  const resolveKey = (entry: ShiftEntry): string | null => {
+    if (usePayrollCycle) {
+      return getPayrollMonthKeyForDate(entry.date);
+    }
+    return parseJalaliYearMonth(entry.date)?.key || null;
+  };
+
   for (const entry of fullSchedule) {
-    const parsed = parseJalaliYearMonth(entry.date);
-    if (!parsed) continue;
-    if (activeYear && parsed.year !== activeYear) continue;
-    if (!byMonth.has(parsed.key)) byMonth.set(parsed.key, []);
-    byMonth.get(parsed.key)!.push(entry);
+    const key = resolveKey(entry);
+    if (!key) continue;
+    const y = Number(key.split('/')[0]);
+    if (activeYear && y !== activeYear) continue;
+    if (!byMonth.has(key)) byMonth.set(key, []);
+    byMonth.get(key)!.push(entry);
   }
 
   // If filtering by activeYear yielded <= 1 month, fall back to all months in fullSchedule
   if (byMonth.size <= 1) {
     byMonth.clear();
     for (const entry of fullSchedule) {
-      const parsed = parseJalaliYearMonth(entry.date);
-      if (!parsed) continue;
-      if (!byMonth.has(parsed.key)) byMonth.set(parsed.key, []);
-      byMonth.get(parsed.key)!.push(entry);
+      const key = resolveKey(entry);
+      if (!key) continue;
+      if (!byMonth.has(key)) byMonth.set(key, []);
+      byMonth.get(key)!.push(entry);
     }
   }
 
@@ -921,8 +968,10 @@ export function buildMonthlyTrendData(params: {
 
     const point: MonthlyTrendPoint = {
       monthKey: key,
-      monthLabel: `${mName} ${toPersianDigits(yStr)}`,
-      shortLabel: mName,
+      monthLabel: usePayrollCycle
+        ? `مالی ${mName} ${toPersianDigits(yStr)}`
+        : `${mName} ${toPersianDigits(yStr)}`,
+      shortLabel: usePayrollCycle ? `مالی ${mName}` : mName,
       teamMean: 0,
     };
 
@@ -1008,3 +1057,99 @@ ${lines.join('\n')}${sugLines}
 ۱) علت اصلی عدم تعادل یا خستگی را دقیق مشخص کن.
 ۲) اولویت‌بندی اصلاحات (و تأیید یا بهبود پیشنهادهای جابه‌جایی بدون تداخل) را به شکل عملیاتی بیان کن.`;
 }
+
+export interface AdminPayrollSummaryRow {
+  name: string;
+  roleLabel: string;
+  dayShifts: number;
+  nightShifts: number;
+  holidayShifts: number;
+  fridayShifts: number;
+  totalShifts: number;
+  onCallDays: number;
+  rawHours: number;
+  weightedHours: number;
+}
+
+/**
+ * Computes per-person HR / payroll shift counts & hours for any filtered schedule window (e.g. 26th-25th).
+ */
+export function computeAdminPayrollSummary(
+  entries: ShiftEntry[],
+  personnelList: Personnel[] = []
+): AdminPayrollSummaryRow[] {
+  const rowMap = new Map<string, AdminPayrollSummaryRow>();
+
+  const findPersonnelMeta = (name: string): Personnel | undefined =>
+    personnelList.find((p) => isSamePersonName(p.name, name));
+
+  const ensureRow = (name: string): AdminPayrollSummaryRow => {
+    const existingEntry = Array.from(rowMap.entries()).find(([k]) => isSamePersonName(k, name));
+    if (existingEntry) return existingEntry[1];
+
+    const pMeta = findPersonnelMeta(name);
+    const hasSup = pMeta?.roles.includes('Supervisor');
+    const hasShift = pMeta?.roles.includes('Shift');
+    const skillText = pMeta?.skillLevel ? SKILL_LEVEL_LABELS[pMeta.skillLevel] : 'کارشناس متخصص';
+    const roleLabel = hasSup && !hasShift
+      ? 'سرپرست آنکال'
+      : hasSup && hasShift
+        ? `${skillText} / آنکال`
+        : skillText;
+
+    const row: AdminPayrollSummaryRow = {
+      name: pMeta?.name || name,
+      roleLabel,
+      dayShifts: 0,
+      nightShifts: 0,
+      holidayShifts: 0,
+      fridayShifts: 0,
+      totalShifts: 0,
+      onCallDays: 0,
+      rawHours: 0,
+      weightedHours: 0,
+    };
+    rowMap.set(row.name, row);
+    return row;
+  };
+
+  for (const entry of entries || []) {
+    const isFriday = entry.dayName === 'جمعه';
+    const isHolidayOrFriday = Boolean(entry.isHoliday || isFriday);
+
+    const dayPeople = extractShiftParticipants(entry.dayShiftPerson, entry.extraDayPersons);
+    for (const person of dayPeople) {
+      const r = ensureRow(person);
+      r.dayShifts += 1;
+      r.totalShifts += 1;
+      r.rawHours += SHIFT_WEIGHTS.dayHours;
+      r.weightedHours += SHIFT_WEIGHTS.dayHours;
+      if (isHolidayOrFriday) r.holidayShifts += 1;
+      if (isFriday) r.fridayShifts += 1;
+    }
+
+    const nightPeople = extractShiftParticipants(entry.nightShiftPerson, entry.extraNightPersons);
+    for (const person of nightPeople) {
+      const r = ensureRow(person);
+      r.nightShifts += 1;
+      r.totalShifts += 1;
+      r.rawHours += SHIFT_WEIGHTS.nightHours;
+      r.weightedHours += SHIFT_WEIGHTS.nightHours * SHIFT_WEIGHTS.nightMultiplier;
+      if (isHolidayOrFriday) r.holidayShifts += 1;
+      if (isFriday) r.fridayShifts += 1;
+    }
+
+    const onCall = String(entry.onCallPerson || '').trim();
+    if (onCall && onCall !== 'نامشخص' && onCall !== '---' && onCall !== '-') {
+      const r = ensureRow(onCall);
+      r.onCallDays += 1;
+    }
+  }
+
+  return Array.from(rowMap.values()).sort((a, b) => {
+    if (b.totalShifts !== a.totalShifts) return b.totalShifts - a.totalShifts;
+    if (b.onCallDays !== a.onCallDays) return b.onCallDays - a.onCallDays;
+    return a.name.localeCompare(b.name, 'fa');
+  });
+}
+

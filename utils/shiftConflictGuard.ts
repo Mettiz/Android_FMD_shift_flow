@@ -7,6 +7,7 @@ export type ShiftConflictCode =
   | 'SAME_DAY_DOUBLE'          // شیفت روز و شب هم‌زمان در یک روز (۲۴ ساعت پیوسته)
   | 'NIGHT_TO_NEXT_DAY'        // شیفت شب و بلافاصله شیفت روز فردا (بدون استراحت - ۲۴ ساعت)
   | 'CONSECUTIVE_NIGHTS'       // دو شیفت شب پشت‌سرهم (خستگی شدید)
+  | 'EVERY_OTHER_NIGHT'        // شیفت شب یک‌شب‌درمیان (خستگی انباشته)
   | 'THREE_CONSECUTIVE_DAYS';  // سه روز متوالی شیفت بدون استراحت
 
 export interface ShiftConflictIssue {
@@ -184,7 +185,28 @@ export function detectShiftConflictsAroundDates(
       }
     }
 
-    // 4. THREE_CONSECUTIVE_DAYS: Assigned shifts on 3 consecutive days (D, D+1, D+2)
+    // 4. EVERY_OTHER_NIGHT: Night shift on Day D and Night shift on Day D+2
+    if (next2Entry) {
+      const next2NightPeople = getNightShiftPeople(next2Entry);
+      for (const person of nightPeople) {
+        const pNorm = normalizePerson(person);
+        if (personFilterSet && !personFilterSet.has(pNorm)) continue;
+        if (hasPersonInList(next2NightPeople, pNorm)) {
+          const id = `EVERY_OTHER_NIGHT|${pNorm}|${dateKey}|${next2DateKey}`;
+          addIssue({
+            id,
+            code: 'EVERY_OTHER_NIGHT',
+            severity: 'warning',
+            personName: person,
+            dates: [dateKey, next2DateKey],
+            title: 'شیفت شب یک‌شب‌درمیان (خستگی انباشته)',
+            description: `${person} در تاریخ‌های ${toPersianDigits(dateKey)} و ${toPersianDigits(next2DateKey)} یک‌شب‌درمیان شیفت شب دارد.`,
+          });
+        }
+      }
+    }
+
+    // 5. THREE_CONSECUTIVE_DAYS: Assigned shifts on 3 consecutive days (D, D+1, D+2)
     if (nextEntry && next2Entry) {
       const d0People = [...dayPeople, ...nightPeople];
       const d1People = [...nextDayPeople, ...nextNightPeople];

@@ -63,6 +63,7 @@ export interface CloudRosterState {
   schedule: ShiftEntry[];
   personnelList: Personnel[];
   unlockedMonths: string[];
+  lockedPayrollMonths?: string[];
   publishedRange: PublishedRange | null;
   adminPassword?: string;
   dailyProcesses?: DailyProcessMap;
@@ -658,6 +659,7 @@ export function subscribeToCloudRoster(
   const getMetaHash = (d: CloudRosterState): string => {
     return JSON.stringify({
       u: d.unlockedMonths || [],
+      lp: d.lockedPayrollMonths || [],
       p: d.publishedRange || null,
       s: d.showProcessSchedule,
       ap: d.adminPassword || '',

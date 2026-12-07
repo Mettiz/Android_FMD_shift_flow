@@ -2017,7 +2017,8 @@ export const FALLBACK_ROSTER_STATE = {
       ],
       "name": "آقای رحیمی",
       "color": "#ca8a04",
-      "isActive": true
+      "isActive": true,
+      "skillLevel": "technician"
     },
     {
       "roles": [

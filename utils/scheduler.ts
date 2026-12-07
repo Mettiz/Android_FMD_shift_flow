@@ -2,9 +2,9 @@
  * Shift Scheduler & Generation Engine - v1.1.0
  * Includes Constraint-Aware Fair Scheduling & Persian Natural Language Rule Parser
  */
-import { ShiftEntry, SHIFT_WEIGHTS, Personnel } from '../types';
-import { OFFICIAL_HOLIDAYS, INITIAL_PERSONNEL } from '../constants';
-import { getDayNameForJalali } from './persianDate';
+import { ShiftEntry, SHIFT_WEIGHTS, Personnel, DailyProcessMap, PinnedShiftSlot, ProcessCategory } from '../types';
+import { OFFICIAL_HOLIDAYS, INITIAL_PERSONNEL, SPECIALIZED_PROCESS_CATEGORIES } from '../constants';
+import { getDayNameForJalali, toPersianDigits } from './persianDate';
 import { reconnectPersianSpacedWords } from './customFormatHandler';
 
 export const INITIAL_STAFF: Personnel[] = INITIAL_PERSONNEL;
@@ -226,7 +226,60 @@ export interface ShiftConstraintRule {
   type: ConstraintType;
   weekdays?: string[];
   daysOfMonth?: number[];
+  startDay?: number; // 1-based inclusive start day of month (optional date-window scope)
+  endDay?: number;   // 1-based inclusive end day of month (optional date-window scope)
   description: string;
+}
+
+export const isDayInRuleScope = (
+  dayNum: number,
+  rule: Pick<ShiftConstraintRule, 'startDay' | 'endDay'>
+): boolean => {
+  if (typeof rule.startDay === 'number' && dayNum < rule.startDay) return false;
+  if (typeof rule.endDay === 'number' && dayNum > rule.endDay) return false;
+  return true;
+};
+
+export interface ScheduleOptimizationOptions {
+  dailyProcesses?: DailyProcessMap;
+  customHolidayDates?: string[];
+  customSpecializedDates?: string[];
+  pinnedSlots?: PinnedShiftSlot[];
+  avoidEveryOtherNight?: boolean;
+  avoidConsecutiveDays?: boolean;
+  balanceHolidaysAndWeekends?: boolean;
+  enforceSpecialistOnSpecializedDays?: boolean;
+  preserveUnlockedExtras?: boolean;
+}
+
+export interface ScheduleSnapshotMetrics {
+  conflictsCount: number;
+  criticalConflictsCount: number;
+  everyOtherNightCount: number;
+  threeConsecutiveDaysCount: number;
+  dayBackToBackCount: number;
+  specialistMismatchCount: number;
+  fairnessScore: number;
+  weightedRangeGap: number;
+  holidaySpread: number;
+  thursdaySpread: number;
+  fridaySpread: number;
+  constraintViolationsCount: number;
+}
+
+export interface OptimizeMonthResult {
+  year: number;
+  monthCode: string;
+  monthName: string;
+  schedule: ShiftEntry[];
+  constraints: ShiftConstraintRule[];
+  constraintReports: ConstrainedScheduleResult['constraintReports'];
+  fairnessScore: number;
+  personSummaries: PersonScheduleSummary[];
+  beforeMetrics: ScheduleSnapshotMetrics;
+  afterMetrics: ScheduleSnapshotMetrics;
+  specializedDatesUsed: string[];
+  holidayDatesUsed: string[];
 }
 
 export interface PersonScheduleSummary {
@@ -327,9 +380,31 @@ export const extractWeekdaysFromText = (snippet: string): string[] => {
   return Array.from(new Set(found));
 };
 
+export const formatRuleScopeSuffix = (
+  rule: Pick<ShiftConstraintRule, 'startDay' | 'endDay'>
+): string => {
+  const s = typeof rule.startDay === 'number' ? rule.startDay : undefined;
+  const e = typeof rule.endDay === 'number' ? rule.endDay : undefined;
+  if (s === undefined && e === undefined) return '';
+  if (s === 1 && (e === 14 || e === 15)) {
+    return ` (در دو هفته اول — روز ۱ تا ${toPersianDigits(e)})`;
+  }
+  if ((s === 15 || s === 16) && (e === undefined || e >= 29)) {
+    return ` (در نیمه دوم ماه — از روز ${toPersianDigits(s)} تا پایان ماه)`;
+  }
+  if (s === 1 && e === 7) return ' (در هفته اول ماه)';
+  if (s === 8 && e === 14) return ' (در هفته دوم ماه)';
+  if (s !== undefined && e !== undefined) {
+    return ` (روزهای ${toPersianDigits(s)} تا ${toPersianDigits(e)})`;
+  }
+  if (s !== undefined) return ` (از روز ${toPersianDigits(s)} به بعد)`;
+  return ` (تا روز ${toPersianDigits(e!)})`;
+};
+
 export const buildConstraintDescription = (rule: Omit<ShiftConstraintRule, 'id' | 'description'>): string => {
   const isAllDays = !rule.weekdays || rule.weekdays.length === 0 || rule.weekdays.length === 7;
   const daysText = isAllDays ? 'طول ماه (توزیع متوازن)' : (rule.weekdays || []).join('، ');
+  const scopeSuffix = formatRuleScopeSuffix(rule);
   switch (rule.type) {
     case 'present_on_days': {
       const prevDays = (rule.weekdays || []).map(w => {
@@ -337,26 +412,26 @@ export const buildConstraintDescription = (rule: Omit<ShiftConstraintRule, 'id' 
         return idx !== -1 ? WEEK_DAYS[(idx + 6) % 7] : '';
       }).filter(Boolean);
       const blockedNightsText = Array.from(new Set([...prevDays.map(d => `${d} شب`), ...(rule.weekdays || []).map(d => `${d} شب`)])).join(' و ');
-      return `حضور روزانه ${rule.personName} در روزهای ${daysText} (عدم شیفت در ${blockedNightsText})`;
+      return `حضور روزانه ${rule.personName} در روزهای ${daysText}${scopeSuffix} (عدم شیفت در ${blockedNightsText})`;
     }
     case 'auxiliary_role':
-      return `نیروی کمکی شیفت شب (بدون شیفت مستقل اصلی): ${rule.personName} در ${daysText}`;
+      return `نیروی کمکی شیفت شب (بدون شیفت مستقل اصلی): ${rule.personName} در ${daysText}${scopeSuffix}`;
     case 'auxiliary_day_role':
-      return `نیروی کمکی شیفت روز (بدون شیفت مستقل اصلی): ${rule.personName} در ${daysText}`;
+      return `نیروی کمکی شیفت روز (بدون شیفت مستقل اصلی): ${rule.personName} در ${daysText}${scopeSuffix}`;
     case 'auxiliary_night_on_days':
-      return `کمکی شیفت شب (نفر دوم شب) برای ${rule.personName} در روزهای ${daysText}`;
+      return `کمکی شیفت شب (نفر دوم شب) برای ${rule.personName} در روزهای ${daysText}${scopeSuffix}`;
     case 'auxiliary_day_on_days':
-      return `کمکی شیفت روز (نفر دوم روز) برای ${rule.personName} در روزهای ${daysText}`;
+      return `کمکی شیفت روز (نفر دوم روز) برای ${rule.personName} در روزهای ${daysText}${scopeSuffix}`;
     case 'no_night_on_days':
-      return `عدم شیفت شب برای ${rule.personName} در روزهای ${daysText}`;
+      return `عدم شیفت شب برای ${rule.personName} در روزهای ${daysText}${scopeSuffix}`;
     case 'no_shift_on_days':
-      return `عدم هرگونه شیفت (روز و شب) برای ${rule.personName} در روزهای ${daysText}`;
+      return `عدم هرگونه شیفت (روز و شب) برای ${rule.personName} در روزهای ${daysText}${scopeSuffix}`;
     case 'force_day_on_days':
-      return `اولویت شیفت روز برای ${rule.personName} در روزهای ${daysText}`;
+      return `اولویت شیفت روز برای ${rule.personName} در روزهای ${daysText}${scopeSuffix}`;
     case 'force_night_on_days':
-      return `اولویت شیفت شب برای ${rule.personName} در روزهای ${daysText}`;
+      return `اولویت شیفت شب برای ${rule.personName} در روزهای ${daysText}${scopeSuffix}`;
     case 'unavailable_dates':
-      return `مرخصی / عدم شیفت برای ${rule.personName} در روزهای ${(rule.daysOfMonth || []).join('، ')} ماه`;
+      return `مرخصی / عدم شیفت برای ${rule.personName} در روزهای ${(rule.daysOfMonth || []).map(d => toPersianDigits(d)).join('، ')} ماه`;
   }
 };
 
@@ -491,6 +566,31 @@ export const parsePersianShiftRequest = (
   let lastClauseHasNight = false;
   let lastClauseHasDay = false;
 
+  // Extract date-window scope (e.g. "دو هفته اول", "نیمه دوم", "از روز 1 تا 15")
+  const extractScopeRangeFromText = (snippet: string): { startDay?: number; endDay?: number } => {
+    const sNorm = normalizePersianText(snippet);
+    if (/(دو\s*هفته\s*اول|2\s*هفته\s*اول|هفته\s*اول\s*و\s*دوم|نیمه\s*اول)/.test(sNorm)) {
+      return { startDay: 1, endDay: 15 };
+    }
+    if (/(دو\s*هفته\s*دوم|2\s*هفته\s*دوم|دو\s*هفته\s*اخر|دو\s*هفته\s*آخر|نیمه\s*دوم)/.test(sNorm)) {
+      return { startDay: 16, endDay: 31 };
+    }
+    if (/هفته\s*اول/.test(sNorm)) return { startDay: 1, endDay: 7 };
+    if (/هفته\s*دوم/.test(sNorm)) return { startDay: 8, endDay: 14 };
+    if (/هفته\s*سوم/.test(sNorm)) return { startDay: 15, endDay: 21 };
+    if (/هفته\s*(چهارم|آخر|اخر)/.test(sNorm)) return { startDay: 22, endDay: 31 };
+
+    const explicitDayRange = sNorm.match(/(?:از\s*روز|روزهای)\s*(\d{1,2})\s*تا\s*(\d{1,2})/);
+    if (explicitDayRange) {
+      const a = parseInt(explicitDayRange[1], 10);
+      const b = parseInt(explicitDayRange[2], 10);
+      if (a >= 1 && b <= 31 && a <= b) return { startDay: a, endDay: b };
+    }
+    return {};
+  };
+
+  let lastScopeRange: { startDay?: number; endDay?: number } = {};
+
   for (let sIdx = 0; sIdx < subClauses.length; sIdx++) {
     const { text: clause, lineIndex } = subClauses[sIdx];
     const mentions = findPersonnelInSnippet(clause);
@@ -511,6 +611,17 @@ export const parsePersianShiftRequest = (
     }
 
     const mainStatement = clause.split(/(\(|یعنی)/)[0] || clause;
+    const directScopeRange = extractScopeRangeFromText(mainStatement);
+    if (directScopeRange.startDay !== undefined || directScopeRange.endDay !== undefined) {
+      lastScopeRange = directScopeRange;
+    }
+    const effectiveScope =
+      directScopeRange.startDay !== undefined || directScopeRange.endDay !== undefined
+        ? directScopeRange
+        : lineIndex === lastLineIdx
+          ? lastScopeRange
+          : {};
+
     const directWeekdays = extractWeekdaysFromText(mainStatement);
     const directHasNight = /(شیفتای شب|شیفت های شب|شیفت شب|شب ها|شبها|شب های|\bشب\b)/.test(mainStatement);
     const directHasDay = /(شیفتای روز|شیفت های روز|شیفت روز|روزکار|کمکی روز)/.test(mainStatement);
@@ -547,7 +658,7 @@ export const parsePersianShiftRequest = (
     const hasPresenceKeyword = /(حضور روزانه|حضور داشته|روزها حضور|روز حضور|حضور در|سرکار|سر کار|در شرکت|در کارخانه|حضور پیدا)/.test(mainStatement);
     const hasNegation =
       hasExclusionPhrase ||
-      /(عدم|ممنوع|نباشه|نباشد|نباشن|نباشند|نداره|ندارد|نداشته|نذار|نگذار|معاف|مرخصی)/.test(mainStatement);
+      /(عدم|ممنوع|نباشه|نباشد|نباشن|نباشند|نداره|ندارد|نداشته|نذار|نگذار|نذاره|نگذاره|معاف|مرخصی)/.test(mainStatement);
     const hasNightKeyword = directHasNight || (directWeekdays.length === 0 && lineIndex === lastLineIdx && lastClauseHasNight);
     const hasDayShiftKeyword = directHasDay || (directWeekdays.length === 0 && lineIndex === lastLineIdx && lastClauseHasDay);
     const hasPositiveUsageInNight =
@@ -556,9 +667,9 @@ export const parsePersianShiftRequest = (
       !hasAuxiliaryKeyword &&
       /(میتونیم ازش استفاده|می توانیم ازش استفاده|استفاده کنیم|استفاده شود|استفاده بشه|میتونه باشه|می تونه باشه|فقط.*شب)/.test(mainStatement);
 
-    // Check for day-of-month numbers like "از 5 تا 8"
+    // Check for day-of-month numbers like "از 5 تا 8" (without weekdays, e.g. leave/absence range)
     const rangeMatch = mainStatement.match(/از\s*(\d{1,2})\s*تا\s*(\d{1,2})/);
-    if (rangeMatch && hasNegation) {
+    if (rangeMatch && hasNegation && effectiveWeekdays.length === 0) {
       const startDay = parseInt(rangeMatch[1], 10);
       const endDay = parseInt(rangeMatch[2], 10);
       if (startDay >= 1 && endDay <= 31 && startDay <= endDay) {
@@ -593,7 +704,8 @@ export const parsePersianShiftRequest = (
         const ruleBase = {
           personName,
           type: auxType,
-          weekdays: effectiveWeekdays.length > 0 ? effectiveWeekdays : [...WEEK_DAYS]
+          weekdays: effectiveWeekdays.length > 0 ? effectiveWeekdays : [...WEEK_DAYS],
+          ...effectiveScope
         };
         rawConstraints.push({
           ...ruleBase,
@@ -606,8 +718,7 @@ export const parsePersianShiftRequest = (
 
     if (effectiveWeekdays.length === 0) continue;
 
-    // 2. Positive night shift eligibility on specific days (e.g. "تو شیفتای شب پنجشنبه و جمعه و شنبه هم میتونیم ازش استفاده کنیم")
-    // This means primary night shifts are ONLY allowed on `effectiveWeekdays`, so the remaining weekdays (excluding any helper night days) are `no_night_on_days`
+    // 2. Positive night shift eligibility on specific days
     if (hasPositiveUsageInNight && effectiveWeekdays.length < 7) {
       for (const personName of targetPeople) {
         const existingHelperDays = rawConstraints
@@ -620,7 +731,8 @@ export const parsePersianShiftRequest = (
           const ruleBase = {
             personName,
             type: 'no_night_on_days' as ConstraintType,
-            weekdays: blockedNights
+            weekdays: blockedNights,
+            ...effectiveScope
           };
           rawConstraints.push({
             ...ruleBase,
@@ -652,7 +764,8 @@ export const parsePersianShiftRequest = (
       const ruleBase = {
         personName,
         type: ruleType,
-        weekdays: effectiveWeekdays
+        weekdays: effectiveWeekdays,
+        ...effectiveScope
       };
       rawConstraints.push({
         ...ruleBase,
@@ -662,10 +775,16 @@ export const parsePersianShiftRequest = (
     }
   }
 
-  // Deduplicate and merge rules of the same (personName, type) within the same message
+  // Deduplicate and merge rules of the same (personName, type, startDay, endDay) within the same message
   const constraints: ShiftConstraintRule[] = [];
   for (const r of rawConstraints) {
-    const existingIdx = constraints.findIndex(c => c.personName === r.personName && c.type === r.type);
+    const existingIdx = constraints.findIndex(
+      c =>
+        c.personName === r.personName &&
+        c.type === r.type &&
+        c.startDay === r.startDay &&
+        c.endDay === r.endDay
+    );
     if (existingIdx !== -1 && r.weekdays && constraints[existingIdx].weekdays) {
       const mergedDays = WEEK_DAYS.filter(
         d => constraints[existingIdx].weekdays!.includes(d) || r.weekdays!.includes(d)
@@ -673,7 +792,9 @@ export const parsePersianShiftRequest = (
       const updatedBase = {
         personName: r.personName,
         type: r.type,
-        weekdays: mergedDays
+        weekdays: mergedDays,
+        startDay: r.startDay,
+        endDay: r.endDay
       };
       constraints[existingIdx] = {
         ...constraints[existingIdx],
@@ -791,35 +912,44 @@ export const generateConstrainedMonth = (
     const personRules = constraints.filter(c => c.personName === person);
 
     for (const rule of personRules) {
+      const inTodayScope = isDayInRuleScope(meta.dayNum, rule);
+      const inTomorrowScope = isDayInRuleScope(meta.dayNum + 1, rule);
+      const inYesterdayScope = isDayInRuleScope(meta.dayNum - 1, rule);
+      const inTwoDaysScope = isDayInRuleScope(meta.dayNum + 2, rule);
+
       if (rule.type === 'present_on_days' && rule.weekdays) {
-        if (rule.weekdays.includes(meta.dayName) || rule.weekdays.includes(meta.nextDayName)) {
+        if (
+          (inTodayScope && rule.weekdays.includes(meta.dayName)) ||
+          (inTomorrowScope && rule.weekdays.includes(meta.nextDayName))
+        ) {
           return false;
         }
       }
-      if (rule.type === 'no_night_on_days' && rule.weekdays) {
+      if (rule.type === 'no_night_on_days' && rule.weekdays && inTodayScope) {
         if (rule.weekdays.includes(meta.dayName)) {
           return false;
         }
       }
-      if (rule.type === 'no_shift_on_days' && rule.weekdays) {
+      if (rule.type === 'no_shift_on_days' && rule.weekdays && inTodayScope) {
         if (rule.weekdays.includes(meta.dayName)) {
           return false;
         }
       }
       if (rule.type === 'auxiliary_night_on_days' && rule.weekdays) {
-        // Reserved for helper night shift on `rule.weekdays`:
-        // Cannot take primary night shift on that day, the night before, the night after, or 2 days before (which would assign primary day shift on the helper day)
         if (
-          rule.weekdays.includes(meta.dayName) ||
-          rule.weekdays.includes(meta.nextDayName) ||
-          rule.weekdays.includes(meta.prevDayName) ||
-          rule.weekdays.includes(meta.twoDaysLaterName)
+          (inTodayScope && rule.weekdays.includes(meta.dayName)) ||
+          (inTomorrowScope && rule.weekdays.includes(meta.nextDayName)) ||
+          (inYesterdayScope && rule.weekdays.includes(meta.prevDayName)) ||
+          (inTwoDaysScope && rule.weekdays.includes(meta.twoDaysLaterName))
         ) {
           return false;
         }
       }
       if (rule.type === 'force_day_on_days' && rule.weekdays) {
-        if (rule.weekdays.includes(meta.dayName) || rule.weekdays.includes(meta.nextDayName)) {
+        if (
+          (inTodayScope && rule.weekdays.includes(meta.dayName)) ||
+          (inTomorrowScope && rule.weekdays.includes(meta.nextDayName))
+        ) {
           return false;
         }
       }
@@ -838,14 +968,19 @@ export const generateConstrainedMonth = (
     const personRules = constraints.filter(c => c.personName === person);
 
     for (const rule of personRules) {
-      if (rule.type === 'no_shift_on_days' && rule.weekdays) {
+      const inTodayScope = isDayInRuleScope(meta.dayNum, rule);
+      const inYesterdayScope = isDayInRuleScope(meta.dayNum - 1, rule);
+
+      if (rule.type === 'no_shift_on_days' && rule.weekdays && inTodayScope) {
         if (rule.weekdays.includes(meta.dayName)) {
           return false;
         }
       }
       if (rule.type === 'auxiliary_night_on_days' && rule.weekdays) {
-        // Cannot take primary day shift on the day of helper night shift or the rest day immediately after it
-        if (rule.weekdays.includes(meta.dayName) || rule.weekdays.includes(meta.prevDayName)) {
+        if (
+          (inTodayScope && rule.weekdays.includes(meta.dayName)) ||
+          (inYesterdayScope && rule.weekdays.includes(meta.prevDayName))
+        ) {
           return false;
         }
       }
@@ -1373,6 +1508,31 @@ export const generateConstrainedMonth = (
     }
   }
 
+  // --- STEP 3.4: Multi-Objective Simulated Annealing Polish (Anti-Fatigue, Holidays & Weekends) ---
+  // Run fast deterministic polish on primary shifts while preserving constraints & 2-days-later rotation
+  if (shiftWorkers.length >= 3 && daysInMonth >= 7) {
+    const saSeedEntries = newSchedule.map(e => ({ ...e }));
+    const polished = runMultiObjectivePolishInternal(
+      saSeedEntries,
+      priorHistory,
+      monthDaysMeta,
+      shiftWorkers,
+      allPersonnel,
+      constraints,
+      {
+        avoidEveryOtherNight: true,
+        avoidConsecutiveDays: true,
+        balanceHolidaysAndWeekends: true,
+        enforceSpecialistOnSpecializedDays: false,
+      }
+    );
+    for (let d = 0; d < daysInMonth; d++) {
+      newSchedule[d].dayShiftPerson = polished[d].dayShiftPerson;
+      newSchedule[d].nightShiftPerson = polished[d].nightShiftPerson;
+    }
+    syncStatsFromSchedule();
+  }
+
   // --- STEP 3.5: Assign Auxiliary / Helper Shifts (`extraNightPersons` & `extraDayPersons`) ---
   const auxRules = constraints.filter(
     c =>
@@ -1390,6 +1550,7 @@ export const generateConstrainedMonth = (
 
     for (let i = 0; i < daysInMonth; i++) {
       const entry = newSchedule[i];
+      if (!isDayInRuleScope(i + 1, rule)) continue;
       if (!targetWeekdays.includes(entry.dayName)) continue;
 
       // Skip if already primary on this day
@@ -1442,6 +1603,8 @@ export const generateConstrainedMonth = (
 
     for (let i = 0; i < daysInMonth; i++) {
       const entry = newSchedule[i];
+      const dayNum = i + 1;
+      if (!isDayInRuleScope(dayNum, rule)) continue;
       const prevEntry = i > 0 ? newSchedule[i - 1] : lastEntry;
       const prevNight = prevEntry ? prevEntry.nightShiftPerson : '';
 
@@ -1477,7 +1640,7 @@ export const generateConstrainedMonth = (
       } else if (rule.type === 'force_night_on_days' && rule.weekdays?.includes(entry.dayName)) {
         if (entry.nightShiftPerson === rule.personName) matchedDays.push(entry.date.slice(8));
         else violations++;
-      } else if (rule.type === 'unavailable_dates' && rule.daysOfMonth?.includes(i + 1)) {
+      } else if (rule.type === 'unavailable_dates' && rule.daysOfMonth?.includes(dayNum)) {
         if (entry.nightShiftPerson === rule.personName || entry.dayShiftPerson === rule.personName) violations++;
         else matchedDays.push(entry.date.slice(8));
       }
@@ -1609,6 +1772,8 @@ export const evaluateMonthScheduleResult = (
 
     for (let i = 0; i < daysInMonth; i++) {
       const entry = monthEntries[i];
+      const dayNum = i + 1;
+      if (!isDayInRuleScope(dayNum, rule)) continue;
       const prevEntry = i > 0 ? monthEntries[i - 1] : lastEntry;
       const prevNight = prevEntry ? prevEntry.nightShiftPerson : '';
 
@@ -1644,7 +1809,7 @@ export const evaluateMonthScheduleResult = (
       } else if (rule.type === 'force_night_on_days' && rule.weekdays?.includes(entry.dayName)) {
         if (entry.nightShiftPerson === rule.personName) matchedDays.push(entry.date.slice(8));
         else violations++;
-      } else if (rule.type === 'unavailable_dates' && rule.daysOfMonth?.includes(i + 1)) {
+      } else if (rule.type === 'unavailable_dates' && rule.daysOfMonth?.includes(dayNum)) {
         if (entry.nightShiftPerson === rule.personName || entry.dayShiftPerson === rule.personName) violations++;
         else matchedDays.push(entry.date.slice(8));
       }
@@ -2234,7 +2399,11 @@ export const applyInteractiveChatModification = (
           }
 
           const prevSameType = existingConstraints.find(
-            c => c.personName === personName && c.type === newRule.type
+            c =>
+              c.personName === personName &&
+              c.type === newRule.type &&
+              c.startDay === newRule.startDay &&
+              c.endDay === newRule.endDay
           );
           if (prevSameType && isAdditiveKeyword && newRule.weekdays && prevSameType.weekdays && !/(فقط)/.test(normText)) {
             const combinedDays = WEEK_DAYS.filter(
@@ -2243,7 +2412,9 @@ export const applyInteractiveChatModification = (
             const updatedRuleBase = {
               personName,
               type: newRule.type,
-              weekdays: combinedDays
+              weekdays: combinedDays,
+              startDay: newRule.startDay,
+              endDay: newRule.endDay
             };
             const mergedRule: ShiftConstraintRule = {
               ...prevSameType,
@@ -2287,4 +2458,802 @@ export const applyInteractiveChatModification = (
     appliedEdits: []
   };
 };
+
+// ============================================================================
+// MULTI-OBJECTIVE OPTIMIZER & PINNING ENGINE
+// ============================================================================
+
+interface OptimizerDayMeta {
+  idx: number;
+  dayNum: number;
+  dateStr: string;
+  dayName: string;
+  prevDayName: string;
+  nextDayName: string;
+  twoDaysLaterName: string;
+  isHoliday: boolean;
+}
+
+const normalizeDateKeyLocal = (d: string): string => {
+  const parts = String(d || '').trim().split('/');
+  if (parts.length !== 3) return String(d || '').trim();
+  return `${parts[0]}/${parts[1].padStart(2, '0')}/${parts[2].padStart(2, '0')}`;
+};
+
+const isDateSpecializedLocal = (
+  dateStr: string,
+  dailyProcesses?: DailyProcessMap,
+  customSpecSet?: Set<string>
+): boolean => {
+  const norm = normalizeDateKeyLocal(dateStr);
+  if (customSpecSet?.has(norm)) return true;
+  const tasks = dailyProcesses?.[norm] || dailyProcesses?.[dateStr] || [];
+  return tasks.some(t => SPECIALIZED_PROCESS_CATEGORIES.includes(t.category as ProcessCategory));
+};
+
+const getPersonSkillLocal = (name: string, personnel: Personnel[]): 'specialist' | 'technician' | 'trainee' => {
+  const found = personnel.find(p => p.name === name);
+  return found?.skillLevel || 'specialist';
+};
+
+function runMultiObjectivePolishInternal(
+  monthEntries: ShiftEntry[],
+  priorHistory: ShiftEntry[],
+  monthDaysMeta: OptimizerDayMeta[],
+  shiftWorkers: string[],
+  allPersonnel: Personnel[],
+  constraints: ShiftConstraintRule[],
+  options: ScheduleOptimizationOptions
+): ShiftEntry[] {
+  const nDays = monthEntries.length;
+  if (nDays === 0 || shiftWorkers.length < 2) return monthEntries;
+
+  const avoidEON = options.avoidEveryOtherNight ?? true;
+  const avoidConsec = options.avoidConsecutiveDays ?? true;
+  const balanceHol = options.balanceHolidaysAndWeekends ?? true;
+  const enforceSpec = options.enforceSpecialistOnSpecializedDays ?? true;
+
+  const customSpecSet = new Set((options.customSpecializedDates || []).map(normalizeDateKeyLocal));
+  const specializedFlags = monthDaysMeta.map(m =>
+    enforceSpec ? isDateSpecializedLocal(m.dateStr, options.dailyProcesses, customSpecSet) : false
+  );
+
+  const pinnedNightFlags = monthDaysMeta.map(m =>
+    Boolean(options.pinnedSlots?.some(p => normalizeDateKeyLocal(p.date) === normalizeDateKeyLocal(m.dateStr) && p.shiftType === 'Night'))
+  );
+  const pinnedDayFlags = monthDaysMeta.map(m =>
+    Boolean(options.pinnedSlots?.some(p => normalizeDateKeyLocal(p.date) === normalizeDateKeyLocal(m.dateStr) && p.shiftType === 'Day'))
+  );
+
+  const workerIdxMap = new Map<string, number>();
+  shiftWorkers.forEach((w, idx) => workerIdxMap.set(w, idx));
+  const nWorkers = shiftWorkers.length;
+  const workerIsSpecialist = shiftWorkers.map(w => getPersonSkillLocal(w, allPersonnel) === 'specialist');
+
+  const dayHasSpecialistExtra = monthEntries.map(e =>
+    (e.extraDayPersons || []).some(p => getPersonSkillLocal(p, allPersonnel) === 'specialist')
+  );
+  const nightHasSpecialistExtra = monthEntries.map(e =>
+    (e.extraNightPersons || []).some(p => getPersonSkillLocal(p, allPersonnel) === 'specialist')
+  );
+
+  const auxiliaryOnlySet = new Set(
+    constraints
+      .filter(
+        c =>
+          c.type === 'auxiliary_role' ||
+          c.type === 'auxiliary_day_role' ||
+          (c.type === 'no_shift_on_days' && (c.weekdays?.length || 0) >= 7)
+      )
+      .map(c => c.personName)
+  );
+
+  const allowedNightMatrix: boolean[][] = monthDaysMeta.map((meta) =>
+    shiftWorkers.map((person) => {
+      if (auxiliaryOnlySet.has(person)) return false;
+      const rules = constraints.filter(c => c.personName === person);
+      for (const rule of rules) {
+        const inToday = isDayInRuleScope(meta.dayNum, rule);
+        const inTomorrow = isDayInRuleScope(meta.dayNum + 1, rule);
+        const inYesterday = isDayInRuleScope(meta.dayNum - 1, rule);
+        const inTwoDays = isDayInRuleScope(meta.dayNum + 2, rule);
+
+        if (rule.type === 'present_on_days' && rule.weekdays) {
+          if ((inToday && rule.weekdays.includes(meta.dayName)) || (inTomorrow && rule.weekdays.includes(meta.nextDayName))) return false;
+        }
+        if (rule.type === 'no_night_on_days' && rule.weekdays && inToday && rule.weekdays.includes(meta.dayName)) return false;
+        if (rule.type === 'no_shift_on_days' && rule.weekdays && inToday && rule.weekdays.includes(meta.dayName)) return false;
+        if (rule.type === 'auxiliary_night_on_days' && rule.weekdays) {
+          if (
+            (inToday && rule.weekdays.includes(meta.dayName)) ||
+            (inTomorrow && rule.weekdays.includes(meta.nextDayName)) ||
+            (inYesterday && rule.weekdays.includes(meta.prevDayName)) ||
+            (inTwoDays && rule.weekdays.includes(meta.twoDaysLaterName))
+          ) return false;
+        }
+        if (rule.type === 'force_day_on_days' && rule.weekdays) {
+          if ((inToday && rule.weekdays.includes(meta.dayName)) || (inTomorrow && rule.weekdays.includes(meta.nextDayName))) return false;
+        }
+        if (rule.type === 'unavailable_dates' && rule.daysOfMonth) {
+          if (rule.daysOfMonth.includes(meta.dayNum) || rule.daysOfMonth.includes(meta.dayNum + 1)) return false;
+        }
+      }
+      return true;
+    })
+  );
+
+  const allowedDayMatrix: boolean[][] = monthDaysMeta.map((meta) =>
+    shiftWorkers.map((person) => {
+      if (auxiliaryOnlySet.has(person)) return false;
+      const rules = constraints.filter(c => c.personName === person);
+      for (const rule of rules) {
+        const inToday = isDayInRuleScope(meta.dayNum, rule);
+        const inYesterday = isDayInRuleScope(meta.dayNum - 1, rule);
+        if (rule.type === 'no_shift_on_days' && rule.weekdays && inToday && rule.weekdays.includes(meta.dayName)) return false;
+        if (rule.type === 'auxiliary_night_on_days' && rule.weekdays) {
+          if ((inToday && rule.weekdays.includes(meta.dayName)) || (inYesterday && rule.weekdays.includes(meta.prevDayName))) return false;
+        }
+        if (rule.type === 'unavailable_dates' && rule.daysOfMonth && rule.daysOfMonth.includes(meta.dayNum)) return false;
+      }
+      return true;
+    })
+  );
+
+  // Forced weekday preferences (returns preferred worker index if `force_night`/`force_day` applies)
+  const forcedNightIdxPerDay: number[] = monthDaysMeta.map((meta) => {
+    for (let w = 0; w < nWorkers; w++) {
+      const pName = shiftWorkers[w];
+      if (
+        constraints.some(
+          c =>
+            c.personName === pName &&
+            c.type === 'force_night_on_days' &&
+            isDayInRuleScope(meta.dayNum, c) &&
+            c.weekdays?.includes(meta.dayName)
+        )
+      ) {
+        return w;
+      }
+    }
+    return -1;
+  });
+
+  const forcedDayIdxPerDay: number[] = monthDaysMeta.map((meta) => {
+    for (let w = 0; w < nWorkers; w++) {
+      const pName = shiftWorkers[w];
+      if (
+        constraints.some(
+          c =>
+            c.personName === pName &&
+            c.type === 'force_day_on_days' &&
+            isDayInRuleScope(meta.dayNum, c) &&
+            c.weekdays?.includes(meta.dayName)
+        )
+      ) {
+        return w;
+      }
+    }
+    return -1;
+  });
+
+  const prev1 = priorHistory.length >= 1 ? priorHistory[priorHistory.length - 1] : null;
+  const prev2 = priorHistory.length >= 2 ? priorHistory[priorHistory.length - 2] : null;
+  const prev1NightIdx = prev1 ? (workerIdxMap.get(prev1.nightShiftPerson) ?? -1) : -1;
+  const prev1DayIdx = prev1 ? (workerIdxMap.get(prev1.dayShiftPerson) ?? -1) : -1;
+  const prev2NightIdx = prev2 ? (workerIdxMap.get(prev2.nightShiftPerson) ?? -1) : -1;
+  const prev2DayIdx = prev2 ? (workerIdxMap.get(prev2.dayShiftPerson) ?? -1) : -1;
+
+  // Working arrays
+  const curNight = monthEntries.map(e => workerIdxMap.get(e.nightShiftPerson) ?? 0);
+  const curDay = monthEntries.map(e => workerIdxMap.get(e.dayShiftPerson) ?? 0);
+
+  // Track if an unpinned Day should stay coupled with Night[d-2]
+  const isDayLocked = (d: number) => pinnedDayFlags[d];
+  const isNightLocked = (d: number) => pinnedNightFlags[d];
+
+  const hasAnySpecWorker = workerIsSpecialist.some(Boolean);
+
+  const evaluateCost = (nights: number[], days: number[]): number => {
+    let cost = 0;
+
+    const nCounts = new Int32Array(nWorkers);
+    const dCounts = new Int32Array(nWorkers);
+    const holDayCounts = new Int32Array(nWorkers);
+    const holNightCounts = new Int32Array(nWorkers);
+    const thuCounts = new Int32Array(nWorkers);
+    const friCounts = new Int32Array(nWorkers);
+    const wdNightCounts: number[][] = Array.from({ length: nWorkers }, () => new Array(7).fill(0));
+
+    for (let d = 0; d < nDays; d++) {
+      const nW = nights[d];
+      const dW = days[d];
+      const meta = monthDaysMeta[d];
+      const wdIdx = WEEK_DAYS.indexOf(meta.dayName);
+
+      nCounts[nW]++;
+      dCounts[dW]++;
+      if (wdIdx !== -1) wdNightCounts[nW][wdIdx]++;
+      if (meta.isHoliday) {
+        holDayCounts[dW]++;
+        holNightCounts[nW]++;
+      }
+      if (meta.dayName === 'پنج‌شنبه') {
+        thuCounts[dW]++;
+        thuCounts[nW]++;
+      }
+      if (meta.dayName === 'جمعه') {
+        friCounts[dW]++;
+        friCounts[nW]++;
+      }
+
+      // 1. Critical conflicts & constraints
+      if (nW === dW) cost += 20000;
+      if (!allowedNightMatrix[d][nW]) cost += 14000;
+      if (!allowedDayMatrix[d][dW]) cost += 14000;
+      if (forcedNightIdxPerDay[d] !== -1 && forcedNightIdxPerDay[d] !== nW) cost += 9000;
+      if (forcedDayIdxPerDay[d] !== -1 && forcedDayIdxPerDay[d] !== dW) cost += 9000;
+
+      const pN = d > 0 ? nights[d - 1] : prev1NightIdx;
+      const pD = d > 0 ? days[d - 1] : prev1DayIdx;
+      const p2N = d > 1 ? nights[d - 2] : d === 1 ? prev1NightIdx : prev2NightIdx;
+      const p2D = d > 1 ? days[d - 2] : d === 1 ? prev1DayIdx : prev2DayIdx;
+
+      if (nW === pN) cost += 18000; // Consecutive nights
+      if (dW === pN) cost += 20000; // Prev night -> Today day
+
+      // 2. Fatigue metrics
+      if (avoidEON && nW === p2N) cost += 2800; // Every-other-night
+      if (avoidConsec) {
+        if (dW === pD) cost += 1500; // Consecutive Day
+        if (dW === p2D) cost += 550; // Every-other-day Day
+
+        // 3 consecutive workdays check
+        const workedTodayA = dW;
+        const workedTodayB = nW;
+        const workedYest = (w: number) => w === pD || w === pN;
+        const worked2Ago = (w: number) => w === p2D || w === p2N;
+        if (workedYest(workedTodayA) && worked2Ago(workedTodayA)) cost += 2400;
+        if (workedYest(workedTodayB) && worked2Ago(workedTodayB)) cost += 2400;
+      }
+
+      // 3. Specialist-process coverage
+      if (enforceSpec && hasAnySpecWorker && specializedFlags[d]) {
+        if (!workerIsSpecialist[dW] && !dayHasSpecialistExtra[d]) cost += 2100;
+        if (!workerIsSpecialist[nW] && !nightHasSpecialistExtra[d]) cost += 2100;
+      }
+
+      // 4. Preserve Night[d-2] -> Day[d] factory rhythm softly when compatible
+      if (d >= 2 && !isDayLocked(d) && dW !== nights[d - 2]) {
+        cost += 28;
+      }
+    }
+
+    // 5. Fairness spreads
+    const calcSpreadPenalty = (arr: Int32Array, sqWeight: number, spanWeight: number): number => {
+      let sum = 0;
+      let minV = 9999;
+      let maxV = -9999;
+      for (let i = 0; i < nWorkers; i++) {
+        const v = arr[i];
+        sum += v;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+      }
+      const mean = sum / nWorkers;
+      let vSum = 0;
+      for (let i = 0; i < nWorkers; i++) {
+        const diff = arr[i] - mean;
+        vSum += diff * diff;
+      }
+      return vSum * sqWeight + (maxV - minV) * spanWeight;
+    };
+
+    cost += calcSpreadPenalty(nCounts, 1100, 500);
+    cost += calcSpreadPenalty(dCounts, 1100, 500);
+
+    // Weighted hours spread
+    let minW = Infinity;
+    let maxW = -Infinity;
+    let sumW = 0;
+    const weights = new Float64Array(nWorkers);
+    for (let i = 0; i < nWorkers; i++) {
+      const wVal = dCounts[i] * SHIFT_WEIGHTS.dayHours + nCounts[i] * SHIFT_WEIGHTS.nightHours * SHIFT_WEIGHTS.nightMultiplier;
+      weights[i] = wVal;
+      sumW += wVal;
+      if (wVal < minW) minW = wVal;
+      if (wVal > maxW) maxW = wVal;
+    }
+    const meanW = sumW / nWorkers;
+    let wVar = 0;
+    for (let i = 0; i < nWorkers; i++) {
+      const diff = weights[i] - meanW;
+      wVar += diff * diff;
+    }
+    cost += wVar * 0.4 + (maxW - minW) * 3.5;
+
+    if (balanceHol) {
+      cost += calcSpreadPenalty(holNightCounts, 500, 400);
+      cost += calcSpreadPenalty(holDayCounts, 500, 400);
+      const totalHol = new Int32Array(nWorkers);
+      for (let i = 0; i < nWorkers; i++) totalHol[i] = holDayCounts[i] + holNightCounts[i];
+      cost += calcSpreadPenalty(totalHol, 450, 350);
+      cost += calcSpreadPenalty(friCounts, 320, 260);
+      cost += calcSpreadPenalty(thuCounts, 280, 220);
+
+      for (let w = 0; w < nWorkers; w++) {
+        for (let wd = 0; wd < 7; wd++) {
+          const c = wdNightCounts[w][wd];
+          if (c > 1) cost += (c - 1) * (c - 1) * 140;
+        }
+      }
+    }
+
+    return cost;
+  };
+
+  let curCost = evaluateCost(curNight, curDay);
+  const bestNight = [...curNight];
+  const bestDay = [...curDay];
+  let bestCost = curCost;
+
+  // Seeded deterministic PRNG (Mulberry32) so results are repeatable & crisp
+  let prngState = (nDays * 9301 + nWorkers * 49297 + 140510) >>> 0;
+  const rand = () => {
+    prngState += 0x6d2b79f5;
+    let t = Math.imul(prngState ^ (prngState >>> 15), 1 | prngState);
+    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  const unpinnedNightIndices = monthDaysMeta.map((_, d) => d).filter(d => !isNightLocked(d));
+  const unpinnedDayIndices = monthDaysMeta.map((_, d) => d).filter(d => !isDayLocked(d));
+
+  if (unpinnedNightIndices.length === 0 && unpinnedDayIndices.length === 0) {
+    return monthEntries;
+  }
+
+  const totalIters = 14000;
+  for (let iter = 0; iter < totalIters; iter++) {
+    const temp = 420 * Math.pow(0.99945, iter);
+    const moveType = rand();
+
+    const backup: Array<{ kind: 'N' | 'D'; d: number; prev: number }> = [];
+
+    if (moveType < 0.45 && unpinnedNightIndices.length >= 2) {
+      // Move 1: Swap two unpinned Night shifts (and their coupled Day[d+2] if unpinned)
+      const d1 = unpinnedNightIndices[Math.floor(rand() * unpinnedNightIndices.length)];
+      const d2 = unpinnedNightIndices[Math.floor(rand() * unpinnedNightIndices.length)];
+      if (d1 === d2) continue;
+
+      const oldN1 = curNight[d1];
+      const oldN2 = curNight[d2];
+      if (oldN1 === oldN2) continue;
+      if (!allowedNightMatrix[d1][oldN2] || !allowedNightMatrix[d2][oldN1]) continue;
+
+      backup.push({ kind: 'N', d: d1, prev: oldN1 });
+      backup.push({ kind: 'N', d: d2, prev: oldN2 });
+      curNight[d1] = oldN2;
+      curNight[d2] = oldN1;
+
+      if (d1 + 2 < nDays && !isDayLocked(d1 + 2) && allowedDayMatrix[d1 + 2][oldN2]) {
+        backup.push({ kind: 'D', d: d1 + 2, prev: curDay[d1 + 2] });
+        curDay[d1 + 2] = oldN2;
+      }
+      if (d2 + 2 < nDays && !isDayLocked(d2 + 2) && allowedDayMatrix[d2 + 2][oldN1]) {
+        backup.push({ kind: 'D', d: d2 + 2, prev: curDay[d2 + 2] });
+        curDay[d2 + 2] = oldN1;
+      }
+    } else if (moveType < 0.75 && unpinnedNightIndices.length >= 1) {
+      // Move 2: Change a single unpinned Night shift (and its coupled Day[d+2] if unpinned)
+      const d = unpinnedNightIndices[Math.floor(rand() * unpinnedNightIndices.length)];
+      const newW = Math.floor(rand() * nWorkers);
+      if (newW === curNight[d] || !allowedNightMatrix[d][newW]) continue;
+
+      backup.push({ kind: 'N', d, prev: curNight[d] });
+      curNight[d] = newW;
+      if (d + 2 < nDays && !isDayLocked(d + 2) && allowedDayMatrix[d + 2][newW]) {
+        backup.push({ kind: 'D', d: d + 2, prev: curDay[d + 2] });
+        curDay[d + 2] = newW;
+      }
+    } else if (moveType < 0.9 && unpinnedDayIndices.length >= 2) {
+      // Move 3: Swap two unpinned Day shifts (helps Day Holiday/Specialist/Fatigue polish)
+      const d1 = unpinnedDayIndices[Math.floor(rand() * unpinnedDayIndices.length)];
+      const d2 = unpinnedDayIndices[Math.floor(rand() * unpinnedDayIndices.length)];
+      if (d1 === d2) continue;
+      const oldD1 = curDay[d1];
+      const oldD2 = curDay[d2];
+      if (oldD1 === oldD2) continue;
+      if (!allowedDayMatrix[d1][oldD2] || !allowedDayMatrix[d2][oldD1]) continue;
+
+      backup.push({ kind: 'D', d: d1, prev: oldD1 });
+      backup.push({ kind: 'D', d: d2, prev: oldD2 });
+      curDay[d1] = oldD2;
+      curDay[d2] = oldD1;
+    } else if (unpinnedDayIndices.length >= 1) {
+      // Move 4: Reassign single unpinned Day shift
+      const d = unpinnedDayIndices[Math.floor(rand() * unpinnedDayIndices.length)];
+      const newW = Math.floor(rand() * nWorkers);
+      if (newW === curDay[d] || !allowedDayMatrix[d][newW]) continue;
+      backup.push({ kind: 'D', d, prev: curDay[d] });
+      curDay[d] = newW;
+    }
+
+    if (backup.length === 0) continue;
+
+    const nextCost = evaluateCost(curNight, curDay);
+    const delta = nextCost - curCost;
+    if (delta <= 0 || rand() < Math.exp(-delta / Math.max(0.2, temp))) {
+      curCost = nextCost;
+      if (curCost < bestCost) {
+        bestCost = curCost;
+        for (let i = 0; i < nDays; i++) {
+          bestNight[i] = curNight[i];
+          bestDay[i] = curDay[i];
+        }
+      }
+    } else {
+      for (let k = backup.length - 1; k >= 0; k--) {
+        const b = backup[k];
+        if (b.kind === 'N') curNight[b.d] = b.prev;
+        else curDay[b.d] = b.prev;
+      }
+    }
+  }
+
+  return monthEntries.map((entry, idx) => ({
+    ...entry,
+    dayShiftPerson: isDayLocked(idx) ? entry.dayShiftPerson : shiftWorkers[bestDay[idx]],
+    nightShiftPerson: isNightLocked(idx) ? entry.nightShiftPerson : shiftWorkers[bestNight[idx]],
+  }));
+}
+
+function computeSnapshotMetrics(
+  monthEntries: ShiftEntry[],
+  priorHistory: ShiftEntry[],
+  shiftWorkers: string[],
+  allPersonnel: Personnel[],
+  constraints: ShiftConstraintRule[],
+  options: ScheduleOptimizationOptions
+): ScheduleSnapshotMetrics {
+  const nDays = monthEntries.length;
+  const customSpecSet = new Set((options.customSpecializedDates || []).map(normalizeDateKeyLocal));
+
+  let conflictsCount = 0;
+  let criticalConflictsCount = 0;
+  let everyOtherNightCount = 0;
+  let threeConsecutiveDaysCount = 0;
+  let dayBackToBackCount = 0;
+  let specialistMismatchCount = 0;
+
+  const lastEntry = priorHistory.length > 0 ? priorHistory[priorHistory.length - 1] : null;
+  const prev2Entry = priorHistory.length > 1 ? priorHistory[priorHistory.length - 2] : null;
+
+  const dayMap = new Map<string, number>();
+  const nightMap = new Map<string, number>();
+  const holMap = new Map<string, number>();
+  const thuMap = new Map<string, number>();
+  const friMap = new Map<string, number>();
+  shiftWorkers.forEach(w => {
+    dayMap.set(w, 0);
+    nightMap.set(w, 0);
+    holMap.set(w, 0);
+    thuMap.set(w, 0);
+    friMap.set(w, 0);
+  });
+
+  const getWorkedSet = (e?: ShiftEntry | null): Set<string> => {
+    const s = new Set<string>();
+    if (!e) return s;
+    [e.dayShiftPerson, ...(e.extraDayPersons || []), e.nightShiftPerson, ...(e.extraNightPersons || [])]
+      .filter(Boolean)
+      .forEach(p => s.add(p));
+    return s;
+  };
+
+  for (let d = 0; d < nDays; d++) {
+    const entry = monthEntries[d];
+    const p1 = d > 0 ? monthEntries[d - 1] : lastEntry;
+    const p2 = d > 1 ? monthEntries[d - 2] : d === 1 ? lastEntry : prev2Entry;
+
+    if (dayMap.has(entry.dayShiftPerson)) dayMap.set(entry.dayShiftPerson, (dayMap.get(entry.dayShiftPerson) || 0) + 1);
+    if (nightMap.has(entry.nightShiftPerson)) nightMap.set(entry.nightShiftPerson, (nightMap.get(entry.nightShiftPerson) || 0) + 1);
+
+    if (entry.isHoliday) {
+      if (holMap.has(entry.dayShiftPerson)) holMap.set(entry.dayShiftPerson, (holMap.get(entry.dayShiftPerson) || 0) + 1);
+      if (holMap.has(entry.nightShiftPerson)) holMap.set(entry.nightShiftPerson, (holMap.get(entry.nightShiftPerson) || 0) + 1);
+    }
+    if (entry.dayName === 'پنج‌شنبه') {
+      if (thuMap.has(entry.dayShiftPerson)) thuMap.set(entry.dayShiftPerson, (thuMap.get(entry.dayShiftPerson) || 0) + 1);
+      if (thuMap.has(entry.nightShiftPerson)) thuMap.set(entry.nightShiftPerson, (thuMap.get(entry.nightShiftPerson) || 0) + 1);
+    }
+    if (entry.dayName === 'جمعه') {
+      if (friMap.has(entry.dayShiftPerson)) friMap.set(entry.dayShiftPerson, (friMap.get(entry.dayShiftPerson) || 0) + 1);
+      if (friMap.has(entry.nightShiftPerson)) friMap.set(entry.nightShiftPerson, (friMap.get(entry.nightShiftPerson) || 0) + 1);
+    }
+
+    if (entry.dayShiftPerson === entry.nightShiftPerson) {
+      conflictsCount++;
+      criticalConflictsCount++;
+    }
+    if (p1 && entry.dayShiftPerson === p1.nightShiftPerson) {
+      conflictsCount++;
+      criticalConflictsCount++;
+    }
+    if (p1 && entry.nightShiftPerson === p1.nightShiftPerson) {
+      conflictsCount++;
+    }
+    if (p2 && entry.nightShiftPerson === p2.nightShiftPerson) {
+      everyOtherNightCount++;
+    }
+    if (p1 && entry.dayShiftPerson === p1.dayShiftPerson) {
+      dayBackToBackCount++;
+    }
+
+    if (p1 && p2) {
+      const s0 = getWorkedSet(entry);
+      const s1 = getWorkedSet(p1);
+      const s2 = getWorkedSet(p2);
+      for (const p of s0) {
+        if (s1.has(p) && s2.has(p)) threeConsecutiveDaysCount++;
+      }
+    }
+
+    if (isDateSpecializedLocal(entry.date, options.dailyProcesses, customSpecSet)) {
+      const dayHasSpec = [entry.dayShiftPerson, ...(entry.extraDayPersons || [])].some(
+        p => getPersonSkillLocal(p, allPersonnel) === 'specialist'
+      );
+      const nightHasSpec = [entry.nightShiftPerson, ...(entry.extraNightPersons || [])].some(
+        p => getPersonSkillLocal(p, allPersonnel) === 'specialist'
+      );
+      if (!dayHasSpec) specialistMismatchCount++;
+      if (!nightHasSpec) specialistMismatchCount++;
+    }
+  }
+
+  const weightedList = shiftWorkers.map(w => {
+    const dCount = dayMap.get(w) || 0;
+    const nCount = nightMap.get(w) || 0;
+    return dCount * SHIFT_WEIGHTS.dayHours + nCount * SHIFT_WEIGHTS.nightHours * SHIFT_WEIGHTS.nightMultiplier;
+  });
+  const meanW = weightedList.length > 0 ? weightedList.reduce((a, b) => a + b, 0) / weightedList.length : 0;
+  const varianceW = weightedList.reduce((a, v) => a + Math.pow(v - meanW, 2), 0) / (weightedList.length || 1);
+  const cv = meanW > 0 ? (Math.sqrt(varianceW) / meanW) * 100 : 0;
+  const fairnessScore = Math.max(15, Math.min(100, Math.round(100 - cv * 1.4)));
+  const weightedRangeGap = weightedList.length > 0 ? Math.round((Math.max(...weightedList) - Math.min(...weightedList)) * 10) / 10 : 0;
+
+  const spreadOf = (m: Map<string, number>) => {
+    const vals = Array.from(m.values());
+    return vals.length > 0 ? Math.max(...vals) - Math.min(...vals) : 0;
+  };
+
+  const evalRes = evaluateMonthScheduleResult(
+    monthEntries,
+    priorHistory,
+    parseInt(monthEntries[0]?.date.split('/')[0] || '1405', 10),
+    monthEntries[0]?.date.split('/')[1] || '01',
+    allPersonnel,
+    constraints
+  );
+  const constraintViolationsCount = evalRes.constraintReports.filter(r => !r.satisfied).length;
+
+  return {
+    conflictsCount,
+    criticalConflictsCount,
+    everyOtherNightCount,
+    threeConsecutiveDaysCount,
+    dayBackToBackCount,
+    specialistMismatchCount,
+    fairnessScore,
+    weightedRangeGap,
+    holidaySpread: spreadOf(holMap),
+    thursdaySpread: spreadOf(thuMap),
+    fridaySpread: spreadOf(friMap),
+    constraintViolationsCount,
+  };
+}
+
+/**
+ * High-level Smart Month Optimizer (used by SmartScheduleOptimizerModal):
+ * Rebalances/generates a target month with pinned cells, holiday flags,
+ * specialized-process skill protection, anti-fatigue spacing, and scoped rules,
+ * returning full Before vs After comparison metrics.
+ */
+export const optimizeMonthSchedule = (
+  fullScheduleHistory: ShiftEntry[],
+  targetYear: number,
+  targetMonthCode: string,
+  allPersonnel: Personnel[],
+  constraints: ShiftConstraintRule[],
+  options: ScheduleOptimizationOptions = {}
+): OptimizeMonthResult => {
+  const isLeap = targetYear === 1403 || targetYear === 1408;
+  const daysInMonth = getDaysInPersianMonth(targetMonthCode, isLeap);
+  const monthPrefix = `${targetYear}/${targetMonthCode}`;
+  const monthName = PERSIAN_MONTH_MAP.find(m => m.code === targetMonthCode)?.name || targetMonthCode;
+
+  const priorHistory = fullScheduleHistory
+    .filter(s => normalizeDateKeyLocal(s.date) < `${monthPrefix}/01`)
+    .sort((a, b) => normalizeDateKeyLocal(a.date).localeCompare(normalizeDateKeyLocal(b.date)));
+
+  const existingMonthEntries = fullScheduleHistory
+    .filter(s => normalizeDateKeyLocal(s.date).startsWith(`${monthPrefix}/`))
+    .sort((a, b) => normalizeDateKeyLocal(a.date).localeCompare(normalizeDateKeyLocal(b.date)))
+    .map(e => ({
+      ...e,
+      extraDayPersons: e.extraDayPersons ? [...e.extraDayPersons] : undefined,
+      extraNightPersons: e.extraNightPersons ? [...e.extraNightPersons] : undefined,
+    }));
+
+  const hasCustomHolidays = Array.isArray(options.customHolidayDates);
+  const customHolSet = new Set((options.customHolidayDates || []).map(normalizeDateKeyLocal));
+
+  const monthDaysMeta: OptimizerDayMeta[] = Array.from({ length: daysInMonth }, (_, idx) => {
+    const dayNum = idx + 1;
+    const dateStr = `${targetYear}/${targetMonthCode}/${String(dayNum).padStart(2, '0')}`;
+    const dayName = getDayNameForJalali(targetYear, parseInt(targetMonthCode, 10), dayNum);
+    const dayOfWeekIdx = WEEK_DAYS.indexOf(dayName);
+    const prevDayName = idx > 0
+      ? getDayNameForJalali(targetYear, parseInt(targetMonthCode, 10), dayNum - 1)
+      : WEEK_DAYS[(dayOfWeekIdx + 6) % 7];
+    const nextDayName = idx < daysInMonth - 1
+      ? getDayNameForJalali(targetYear, parseInt(targetMonthCode, 10), dayNum + 1)
+      : WEEK_DAYS[(dayOfWeekIdx + 1) % 7];
+    const twoDaysLaterName = idx < daysInMonth - 2
+      ? getDayNameForJalali(targetYear, parseInt(targetMonthCode, 10), dayNum + 2)
+      : WEEK_DAYS[(dayOfWeekIdx + 2) % 7];
+
+    const existingEntry = existingMonthEntries.find(e => normalizeDateKeyLocal(e.date) === dateStr);
+    const isHoliday = hasCustomHolidays
+      ? dayName === 'جمعه' || customHolSet.has(dateStr)
+      : existingEntry
+        ? existingEntry.isHoliday
+        : dayName === 'جمعه' || OFFICIAL_HOLIDAYS.includes(dateStr);
+
+    return { idx, dayNum, dateStr, dayName, prevDayName, nextDayName, twoDaysLaterName, isHoliday };
+  });
+
+  const allShiftWorkers = allPersonnel.filter(p => p.isActive && p.roles.includes('Shift')).map(p => p.name);
+  const auxiliaryOnlySet = new Set(
+    constraints
+      .filter(
+        c =>
+          c.type === 'auxiliary_role' ||
+          c.type === 'auxiliary_day_role' ||
+          (c.type === 'no_shift_on_days' && (c.weekdays?.length || 0) >= 7)
+      )
+      .map(c => c.personName)
+  );
+  const nonAuxWorkers = allShiftWorkers.filter(w => !auxiliaryOnlySet.has(w));
+  const shiftWorkers = nonAuxWorkers.length >= 2 ? nonAuxWorkers : allShiftWorkers;
+
+  // Base seed: existing month entries (with updated isHoliday flags) or generated month
+  const baseGenerated = generateConstrainedMonth(
+    fullScheduleHistory,
+    targetYear,
+    targetMonthCode,
+    allPersonnel,
+    constraints
+  );
+
+  const seedEntries: ShiftEntry[] = monthDaysMeta.map((meta, idx) => {
+    const existing = existingMonthEntries.find(e => normalizeDateKeyLocal(e.date) === meta.dateStr);
+    if (existing) {
+      return {
+        ...existing,
+        dayName: meta.dayName,
+        isHoliday: meta.isHoliday,
+      };
+    }
+    const gen = baseGenerated.schedule[idx];
+    return {
+      ...gen,
+      isHoliday: meta.isHoliday,
+    };
+  });
+
+  const beforeMetrics = computeSnapshotMetrics(
+    seedEntries,
+    priorHistory,
+    shiftWorkers,
+    allPersonnel,
+    constraints,
+    options
+  );
+
+  // Also check fresh seed vs existing seed and pick better starting point while preserving pinned slots
+  const pinnedMap = new Map<string, ShiftEntry>();
+  seedEntries.forEach(e => pinnedMap.set(normalizeDateKeyLocal(e.date), e));
+
+  const freshSeedEntries: ShiftEntry[] = monthDaysMeta.map((meta, idx) => {
+    const existing = pinnedMap.get(meta.dateStr);
+    const gen = baseGenerated.schedule[idx];
+    const isDayPinned = Boolean(
+      options.pinnedSlots?.some(p => normalizeDateKeyLocal(p.date) === meta.dateStr && p.shiftType === 'Day')
+    );
+    const isNightPinned = Boolean(
+      options.pinnedSlots?.some(p => normalizeDateKeyLocal(p.date) === meta.dateStr && p.shiftType === 'Night')
+    );
+    return {
+      ...(existing || gen),
+      id: existing?.id ?? gen.id,
+      date: meta.dateStr,
+      dayName: meta.dayName,
+      isHoliday: meta.isHoliday,
+      dayShiftPerson: isDayPinned && existing ? existing.dayShiftPerson : gen.dayShiftPerson,
+      nightShiftPerson: isNightPinned && existing ? existing.nightShiftPerson : gen.nightShiftPerson,
+      onCallPerson: existing?.onCallPerson || gen.onCallPerson,
+      extraDayPersons: existing?.extraDayPersons ?? gen.extraDayPersons,
+      extraNightPersons: existing?.extraNightPersons ?? gen.extraNightPersons,
+    };
+  });
+
+  const candidateFromExisting = runMultiObjectivePolishInternal(
+    seedEntries,
+    priorHistory,
+    monthDaysMeta,
+    shiftWorkers,
+    allPersonnel,
+    constraints,
+    options
+  );
+  const candidateFromFresh = runMultiObjectivePolishInternal(
+    freshSeedEntries,
+    priorHistory,
+    monthDaysMeta,
+    shiftWorkers,
+    allPersonnel,
+    constraints,
+    options
+  );
+
+  const mExisting = computeSnapshotMetrics(candidateFromExisting, priorHistory, shiftWorkers, allPersonnel, constraints, options);
+  const mFresh = computeSnapshotMetrics(candidateFromFresh, priorHistory, shiftWorkers, allPersonnel, constraints, options);
+
+  const scoreSummary = (m: ScheduleSnapshotMetrics) =>
+    m.criticalConflictsCount * 50000 +
+    m.constraintViolationsCount * 20000 +
+    m.conflictsCount * 8000 +
+    m.everyOtherNightCount * 2800 +
+    m.threeConsecutiveDaysCount * 2400 +
+    m.specialistMismatchCount * 2100 +
+    m.dayBackToBackCount * 1500 +
+    m.holidaySpread * 500 +
+    m.fridaySpread * 300 +
+    m.thursdaySpread * 250 +
+    m.weightedRangeGap * 20;
+
+  const chosenEntries = scoreSummary(mExisting) <= scoreSummary(mFresh) ? candidateFromExisting : candidateFromFresh;
+  const afterMetrics = scoreSummary(mExisting) <= scoreSummary(mFresh) ? mExisting : mFresh;
+
+  const evalFinal = evaluateMonthScheduleResult(
+    chosenEntries,
+    priorHistory,
+    targetYear,
+    targetMonthCode,
+    allPersonnel,
+    constraints
+  );
+
+  const customSpecSet = new Set((options.customSpecializedDates || []).map(normalizeDateKeyLocal));
+  const specializedDatesUsed = monthDaysMeta
+    .filter(m => isDateSpecializedLocal(m.dateStr, options.dailyProcesses, customSpecSet))
+    .map(m => m.dateStr);
+  const holidayDatesUsed = monthDaysMeta.filter(m => m.isHoliday).map(m => m.dateStr);
+
+  return {
+    year: targetYear,
+    monthCode: targetMonthCode,
+    monthName,
+    schedule: chosenEntries,
+    constraints,
+    constraintReports: evalFinal.constraintReports,
+    fairnessScore: afterMetrics.fairnessScore,
+    personSummaries: evalFinal.personSummaries,
+    beforeMetrics,
+    afterMetrics,
+    specializedDatesUsed,
+    holidayDatesUsed,
+  };
+};
+
 

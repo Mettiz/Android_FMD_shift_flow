@@ -502,6 +502,7 @@ const GenerateMonthActionCard: React.FC<{
   actionKey: string;
   schedule: ShiftEntry[];
   personnelList: Personnel[];
+  dailyProcesses?: DailyProcessMap;
   currentYear: number;
   currentMonthCode: string;
   appliedRecord?: AppliedActionRecord;
@@ -521,6 +522,7 @@ const GenerateMonthActionCard: React.FC<{
   actionKey,
   schedule,
   personnelList,
+  dailyProcesses,
   currentYear,
   currentMonthCode,
   appliedRecord,
@@ -540,9 +542,10 @@ const GenerateMonthActionCard: React.FC<{
         schedule,
         personnelList,
         currentYear,
-        currentMonthCode
+        currentMonthCode,
+        dailyProcesses
       ),
-    [action, schedule, personnelList, currentYear, currentMonthCode]
+    [action, schedule, personnelList, currentYear, currentMonthCode, dailyProcesses]
   );
 
   const monthTitle = `${sim.targetMonthName} ${toPersianDigits(String(sim.targetYear))}`;
@@ -846,6 +849,7 @@ const ApplyChangesActionCard: React.FC<{
   actionKey: string;
   schedule: ShiftEntry[];
   personnelList: Personnel[];
+  dailyProcesses?: DailyProcessMap;
   currentYear: number;
   currentMonthCode: string;
   appliedRecord?: AppliedActionRecord;
@@ -863,6 +867,7 @@ const ApplyChangesActionCard: React.FC<{
   actionKey,
   schedule,
   personnelList,
+  dailyProcesses,
   currentYear,
   currentMonthCode,
   appliedRecord,
@@ -880,9 +885,10 @@ const ApplyChangesActionCard: React.FC<{
         schedule,
         personnelList,
         currentYear,
-        currentMonthCode
+        currentMonthCode,
+        dailyProcesses
       ),
-    [action, schedule, personnelList, currentYear, currentMonthCode]
+    [action, schedule, personnelList, currentYear, currentMonthCode, dailyProcesses]
   );
 
   const isApplied = appliedRecord?.status === 'applied';
@@ -2662,6 +2668,7 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
                                       actionKey={actionKey}
                                       schedule={schedule}
                                       personnelList={personnelList}
+                                      dailyProcesses={dailyProcesses}
                                       currentYear={currentYear}
                                       currentMonthCode={currentMonthCode}
                                       appliedRecord={appliedActions[actionKey]}
@@ -2735,6 +2742,7 @@ export const GeminiChatbot: React.FC<GeminiChatbotProps> = ({
                                     actionKey={actionKey}
                                     schedule={schedule}
                                     personnelList={personnelList}
+                                    dailyProcesses={dailyProcesses}
                                     currentYear={currentYear}
                                     currentMonthCode={currentMonthCode}
                                     appliedRecord={appliedActions[actionKey]}
